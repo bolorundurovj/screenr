@@ -11,6 +11,7 @@ type ExportKind = 'mp4' | 'gif' | 'convert';
 export type TrimMode = 'precise' | 'fast';
 
 const MIN_TRIM_SECONDS = 0.5;
+const STEP_SECONDS = 1;
 /** Matches the backend: re-encoding is cheap enough to be the default below this. */
 export const PRECISE_DEFAULT_MAX_SECONDS = 60;
 
@@ -18,6 +19,7 @@ export const PRECISE_DEFAULT_MAX_SECONDS = 60;
     selector: 'app-review',
     imports: [WindowFrame, Icon],
     templateUrl: './review.html',
+    host: {'(document:keydown)': 'onKeydown($event)'},
 })
 export class Review implements OnInit {
     private tauri = inject(TauriService);
@@ -54,6 +56,9 @@ export class Review implements OnInit {
 
     readonly isGif = computed(() => /\.gif$/i.test(this.videoPath()));
     readonly isWebm = computed(() => /\.webm$/i.test(this.videoPath()));
+
+    readonly bandLeft = computed(() => this.percentOf(this.trimStart()));
+    readonly bandWidth = computed(() => this.percentOf(this.trimEnd()) - this.percentOf(this.trimStart()));
 
     ngOnInit(): void {
         const path = this.route.snapshot.queryParamMap.get('path');
@@ -99,8 +104,9 @@ export class Review implements OnInit {
         }
         this.currentTime.set(video.currentTime);
 
-        // Keep playback inside the selected span so the preview matches the export.
-        if (video.currentTime >= this.trimEnd()) {
+        // Keep playback inside the selected span so the preview matches the
+        // export. Only while playing, so seeking to the end handle stays there.
+        if (!video.paused && video.currentTime >= this.trimEnd()) {
             video.pause();
             video.currentTime = this.trimStart();
             this.isPlaying.set(false);
@@ -124,15 +130,71 @@ export class Review implements OnInit {
         }
     }
 
-    setTrimStart(value: string): void {
+    seek(value: string | number): void {
+        const target = Math.min(this.duration(), Math.max(0, Number(value)));
+        if (!Number.isFinite(target)) {
+            return;
+        }
+        this.seekTo(target);
+    }
+
+    step(delta: number): void {
+        this.seek(this.currentTime() + delta);
+    }
+
+    setTrimStart(value: string | number): void {
         const next = Math.min(Number(value), this.trimEnd() - MIN_TRIM_SECONDS);
         this.trimStart.set(Math.max(0, next));
         this.seekTo(this.trimStart());
     }
 
-    setTrimEnd(value: string): void {
+    setTrimEnd(value: string | number): void {
         const next = Math.max(Number(value), this.trimStart() + MIN_TRIM_SECONDS);
         this.trimEnd.set(Math.min(this.duration(), next));
+        this.seekTo(this.trimEnd());
+    }
+
+    onKeydown(event: KeyboardEvent): void {
+        if (this.isGif() || this.duration() <= 0 || event.ctrlKey || event.metaKey || event.altKey) {
+            return;
+        }
+        const target = event.target as HTMLElement | null;
+        if (
+            target?.isContentEditable ||
+            target instanceof HTMLTextAreaElement ||
+            target instanceof HTMLSelectElement
+        ) {
+            return;
+        }
+        const inRange = target instanceof HTMLInputElement && target.type === 'range';
+        if (target instanceof HTMLInputElement && !inRange) {
+            return;
+        }
+
+        switch (event.key) {
+            case ' ':
+                // Also stops Space from re-activating a focused button.
+                event.preventDefault();
+                this.togglePlay();
+                break;
+            case 'ArrowLeft':
+            case 'ArrowRight':
+                // A focused slider already handles its own arrow keys.
+                if (inRange) {
+                    return;
+                }
+                event.preventDefault();
+                this.step(event.key === 'ArrowLeft' ? -STEP_SECONDS : STEP_SECONDS);
+                break;
+            case 'i':
+            case 'I':
+                this.setTrimStart(this.currentTime());
+                break;
+            case 'o':
+            case 'O':
+                this.setTrimEnd(this.currentTime());
+                break;
+        }
     }
 
     format(seconds: number): string {
@@ -206,7 +268,13 @@ export class Review implements OnInit {
         this.videoUrl.set(convertFileSrc(path));
     }
 
+    private percentOf(seconds: number): number {
+        const duration = this.duration();
+        return duration > 0 ? (Math.min(Math.max(seconds, 0), duration) / duration) * 100 : 0;
+    }
+
     private seekTo(seconds: number): void {
+        this.currentTime.set(seconds);
         const video = this.player()?.nativeElement;
         if (video) {
             video.currentTime = seconds;

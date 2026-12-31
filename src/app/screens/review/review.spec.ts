@@ -161,6 +161,112 @@ describe('Review', () => {
         });
     });
 
+    describe('timeline', () => {
+        beforeEach(() => {
+            review.duration.set(100);
+            review.trimStart.set(0);
+            review.trimEnd.set(100);
+        });
+
+        it('seeks the playhead within the take', () => {
+            review.seek('42');
+            expect(review.currentTime()).toBe(42);
+            review.seek('500');
+            expect(review.currentTime()).toBe(100);
+            review.seek('-5');
+            expect(review.currentTime()).toBe(0);
+        });
+
+        it('moves the playhead to the end handle when it moves', () => {
+            review.setTrimEnd('70');
+            expect(review.currentTime()).toBe(70);
+        });
+
+        it('moves the playhead to the start handle when it moves', () => {
+            review.setTrimStart('20');
+            expect(review.currentTime()).toBe(20);
+        });
+
+        it('draws the trim range as a band on the track', () => {
+            review.trimStart.set(25);
+            review.trimEnd.set(75);
+            expect(review.bandLeft()).toBe(25);
+            expect(review.bandWidth()).toBe(50);
+        });
+
+        it('has no band before the duration is known', () => {
+            review.duration.set(0);
+            expect(review.bandLeft()).toBe(0);
+            expect(review.bandWidth()).toBe(0);
+        });
+    });
+
+    describe('keyboard', () => {
+        function press(key: string, init: KeyboardEventInit = {}, target?: EventTarget) {
+            const event = new KeyboardEvent('keydown', {key, cancelable: true, ...init});
+            if (target) {
+                Object.defineProperty(event, 'target', {value: target});
+            }
+            review.onKeydown(event);
+            return event;
+        }
+
+        beforeEach(() => {
+            review.duration.set(60);
+            review.trimStart.set(0);
+            review.trimEnd.set(60);
+            review.currentTime.set(10);
+        });
+
+        it('steps one second with the arrow keys', () => {
+            press('ArrowRight');
+            expect(review.currentTime()).toBe(11);
+            press('ArrowLeft');
+            press('ArrowLeft');
+            expect(review.currentTime()).toBe(9);
+        });
+
+        it('sets the trim in and out points with I and O', () => {
+            press('i');
+            expect(review.trimStart()).toBe(10);
+            review.currentTime.set(40);
+            press('O');
+            expect(review.trimEnd()).toBe(40);
+        });
+
+        it('toggles playback with Space and swallows the default', () => {
+            const toggle = vi.spyOn(review, 'togglePlay');
+            const event = press(' ');
+            expect(toggle).toHaveBeenCalled();
+            expect(event.defaultPrevented).toBe(true);
+        });
+
+        it('leaves arrow keys to a focused slider', () => {
+            const slider = document.createElement('input');
+            slider.type = 'range';
+            press('ArrowRight', {}, slider);
+            expect(review.currentTime()).toBe(10);
+        });
+
+        it('ignores keys typed into a text field', () => {
+            const field = document.createElement('input');
+            field.type = 'text';
+            press('i', {}, field);
+            expect(review.trimStart()).toBe(0);
+        });
+
+        it('ignores shortcuts with modifiers', () => {
+            press('ArrowRight', {ctrlKey: true});
+            expect(review.currentTime()).toBe(10);
+        });
+
+        it('does nothing until the take has loaded', () => {
+            review.duration.set(0);
+            press('ArrowRight');
+            expect(review.currentTime()).toBe(10);
+        });
+    });
+
     describe('MP4 export mode', () => {
         it('defaults to precise for a short span', () => {
             review.duration.set(30);
@@ -244,6 +350,8 @@ describe('Review', () => {
             const {element} = render('C:/takes/ScreenR-1.mp4');
 
             expect(element.querySelector('video')).not.toBeNull();
+            expect(element.querySelectorAll('input[type="range"]')).toHaveLength(3);
+            expect(element.querySelector('[aria-label="Playhead"]')).not.toBeNull();
             expect(element.textContent).toContain('Export GIF');
             expect(element.textContent).toContain('Export MP4');
         });
