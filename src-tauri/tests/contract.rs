@@ -81,7 +81,7 @@ fn production_frontend() -> String {
 fn invoked_commands() -> BTreeSet<String> {
     captures(
         &production_frontend(),
-        r#"invoke(?:<[^>]*>)?\(\s*'([a-z_]+)'"#,
+        r#"invoke(?:<[^>]*>)?\(\s*'([a-z0-9_]+)'"#,
     )
 }
 
@@ -89,7 +89,10 @@ fn invoked_commands() -> BTreeSet<String> {
 /// between `trim_video` and `export_gif` through a variable, and a strict scan
 /// would report both as dead.
 fn referenced_names() -> BTreeSet<String> {
-    captures(&production_frontend(), r#"'([a-z]+(?:_[a-z]+)+)'"#)
+    captures(
+        &production_frontend(),
+        r#"'([a-z][a-z0-9]*(?:_[a-z0-9]+)+)'"#,
+    )
 }
 
 fn registered_commands() -> BTreeSet<String> {

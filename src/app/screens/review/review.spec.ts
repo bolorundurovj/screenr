@@ -109,18 +109,143 @@ describe('Review', () => {
     });
 
     describe('playback errors', () => {
-        it('explains that the window cannot decode Matroska', () => {
+        it('explains that the window cannot decode Matroska and offers a conversion', () => {
             const mkv = createReview('C:/takes/take.mkv');
             mkv.ngOnInit();
             mkv.onLoadError();
 
             expect(mkv.loadError()).toContain('.mkv');
             expect(mkv.loadError()).toContain('still saved');
+            expect(mkv.canConvert()).toBe(true);
+        });
+
+        it('does not blame the container for a WebM failure', () => {
+            const webm = createReview('C:/takes/take.webm');
+            webm.ngOnInit();
+            webm.onLoadError();
+
+            expect(webm.loadError()).toBe('Could not load this take for playback.');
+            expect(webm.canConvert()).toBe(false);
         });
 
         it('falls back to a generic message for other failures', () => {
             review.onLoadError();
             expect(review.loadError()).toBe('Could not load this take for playback.');
+            expect(review.canConvert()).toBe(false);
+        });
+
+        it('renders a Convert to MP4 button for an unplayable MKV', () => {
+            createReview('C:/takes/take.mkv');
+            const fixture = TestBed.createComponent(Review);
+            fixture.detectChanges();
+            fixture.componentInstance.onLoadError();
+            fixture.detectChanges();
+
+            expect((fixture.nativeElement as HTMLElement).textContent).toContain('Convert to MP4');
+        });
+
+        it('converts through the backend and switches to the MP4', async () => {
+            const mkv = createReview('C:/takes/take.mkv');
+            mkv.ngOnInit();
+            mkv.onLoadError();
+            const invoke = TestBed.inject(TauriService).invoke as ReturnType<typeof vi.fn>;
+            invoke.mockResolvedValue('C:/takes/take.mp4');
+
+            await mkv.convertToMp4();
+
+            expect(invoke).toHaveBeenCalledWith('convert_to_mp4', {path: 'C:/takes/take.mkv'});
+            expect(mkv.videoPath()).toBe('C:/takes/take.mp4');
+            expect(mkv.loadError()).toBeNull();
+            expect(mkv.canConvert()).toBe(false);
+            expect(mkv.exporting()).toBeNull();
+        });
+    });
+
+    describe('MP4 export mode', () => {
+        it('defaults to precise for a short span', () => {
+            review.duration.set(30);
+            review.trimEnd.set(30);
+            expect(review.trimMode()).toBe('precise');
+        });
+
+        it('defaults to fast for a long span', () => {
+            review.duration.set(600);
+            review.trimEnd.set(600);
+            expect(review.trimMode()).toBe('fast');
+        });
+
+        it('keeps the mode the user picked', () => {
+            review.duration.set(600);
+            review.trimEnd.set(600);
+            review.trimModeChoice.set('precise');
+            expect(review.trimMode()).toBe('precise');
+        });
+
+        it('sends the mode with an MP4 export', async () => {
+            review.duration.set(20);
+            review.trimStart.set(2);
+            review.trimEnd.set(12);
+            const invoke = TestBed.inject(TauriService).invoke as ReturnType<typeof vi.fn>;
+            invoke.mockResolvedValue('C:/takes/ScreenR-1-trimmed.mp4');
+
+            await review.exportAs('mp4');
+
+            expect(invoke).toHaveBeenCalledWith('trim_video', {
+                path: 'C:/takes/ScreenR-1.mp4',
+                startSecs: 2,
+                endSecs: 12,
+                mode: 'precise',
+            });
+        });
+
+        it('does not send a mode with a GIF export', async () => {
+            review.duration.set(20);
+            review.trimEnd.set(20);
+            const invoke = TestBed.inject(TauriService).invoke as ReturnType<typeof vi.fn>;
+            invoke.mockResolvedValue('C:/takes/ScreenR-1.gif');
+
+            await review.exportAs('gif');
+
+            expect(invoke).toHaveBeenCalledWith('export_gif', {
+                path: 'C:/takes/ScreenR-1.mp4',
+                startSecs: 0,
+                endSecs: 20,
+            });
+        });
+    });
+
+    describe('GIF takes', () => {
+        function render(path: string) {
+            createReview(path);
+            const fixture = TestBed.createComponent(Review);
+            fixture.detectChanges();
+            return {review: fixture.componentInstance, element: fixture.nativeElement as HTMLElement};
+        }
+
+        it('recognises a GIF by its extension, ignoring case', () => {
+            const gif = createReview('C:/takes/ScreenR-1.GIF');
+            gif.ngOnInit();
+            expect(gif.isGif()).toBe(true);
+            expect(review.isGif()).toBe(false);
+        });
+
+        it('shows the GIF as an image and hides trim and export', () => {
+            const {element} = render('C:/takes/ScreenR-1.gif');
+
+            expect(element.querySelector('img')?.getAttribute('src')).toContain('ScreenR-1.gif');
+            expect(element.querySelector('video')).toBeNull();
+            expect(element.querySelectorAll('input[type="range"]')).toHaveLength(0);
+            expect(element.textContent).not.toContain('Export GIF');
+            expect(element.textContent).not.toContain('Export MP4');
+            expect(element.textContent).toContain('Discard');
+        });
+
+        it('keeps trim and export for a video take', () => {
+            const {element} = render('C:/takes/ScreenR-1.mp4');
+
+            expect(element.querySelector('video')).not.toBeNull();
+            expect(element.textContent).toContain('Export GIF');
+            expect(element.textContent).toContain('Export MP4');
         });
     });
 

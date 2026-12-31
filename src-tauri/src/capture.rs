@@ -537,7 +537,7 @@ fn target_size(source: (u32, u32), resolution: &str) -> (u32, u32) {
     (width.max(2), height.max(2))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn start_recording(
     source_ids: Vec<String>,
     state: State<'_, AppState>,
@@ -577,7 +577,15 @@ pub fn start_recording(
     let path = crate::settings::next_take_path(&settings)?;
     let fps = settings.fps.clamp(1, 240);
 
-    state.is_recording.store(true, Ordering::SeqCst);
+    // Off the main thread, two starts can race past the check above.
+    if state
+        .is_recording
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err("Already recording".to_string());
+    }
+
     let is_recording = state.is_recording.clone();
     let is_paused = state.is_paused.clone();
     is_paused.store(false, Ordering::SeqCst);

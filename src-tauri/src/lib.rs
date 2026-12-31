@@ -187,7 +187,8 @@ pub fn run() {
             library::delete_take,
             library::reveal_take,
             export::trim_video,
-            export::export_gif
+            export::convert_to_mp4,
+            export::export_gif,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

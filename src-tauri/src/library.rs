@@ -7,6 +7,14 @@ use std::time::UNIX_EPOCH;
 use tauri::State;
 
 const VIDEO_EXTENSIONS: [&str; 3] = ["mp4", "webm", "mkv"];
+const GIF_EXTENSION: &str = "gif";
+
+#[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum TakeKind {
+    Video,
+    Gif,
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -17,13 +25,22 @@ pub struct Take {
     /// Seconds since the Unix epoch.
     pub modified_time: u64,
     pub has_srt: bool,
+    pub kind: TakeKind,
+}
+
+fn kind_for_extension(extension: &str) -> Option<TakeKind> {
+    if VIDEO_EXTENSIONS.contains(&extension) {
+        Some(TakeKind::Video)
+    } else if extension == GIF_EXTENSION {
+        Some(TakeKind::Gif)
+    } else {
+        None
+    }
 }
 
 fn read_take(path: &Path) -> Option<Take> {
     let extension = path.extension()?.to_string_lossy().to_lowercase();
-    if !VIDEO_EXTENSIONS.contains(&extension.as_str()) {
-        return None;
-    }
+    let kind = kind_for_extension(&extension)?;
 
     let metadata = fs::metadata(path).ok()?;
     let modified_time = metadata
@@ -39,6 +56,7 @@ fn read_take(path: &Path) -> Option<Take> {
         size: metadata.len(),
         modified_time,
         has_srt: path.with_extension("srt").exists(),
+        kind,
     })
 }
 
@@ -68,8 +86,11 @@ pub fn get_takes(state: State<'_, AppState>) -> Result<Vec<Take>, String> {
 }
 
 /// Reject anything outside the configured save folder before touching disk.
-fn take_in_library(path: &str, state: &State<'_, AppState>) -> Result<std::path::PathBuf, String> {
-    let folder = state.settings()?.save_folder;
+pub(crate) fn take_in_library(path: &str, state: &AppState) -> Result<std::path::PathBuf, String> {
+    path_in_folder(path, &state.settings()?.save_folder)
+}
+
+pub(crate) fn path_in_folder(path: &str, folder: &str) -> Result<std::path::PathBuf, String> {
     if folder.is_empty() {
         return Err("No save folder configured".to_string());
     }
@@ -77,7 +98,7 @@ fn take_in_library(path: &str, state: &State<'_, AppState>) -> Result<std::path:
     let path = Path::new(path);
     let parent = path.parent().ok_or("Not a file path")?;
 
-    let same_folder = match (parent.canonicalize(), Path::new(&folder).canonicalize()) {
+    let same_folder = match (parent.canonicalize(), Path::new(folder).canonicalize()) {
         (Ok(a), Ok(b)) => a == b,
         _ => false,
     };
@@ -143,6 +164,33 @@ mod tests {
             let path = write(&dir, name, b"x");
             assert!(read_take(&path).is_some(), "{name} should be listed");
         }
+    }
+
+    #[test]
+    fn videos_are_tagged_as_video() {
+        let dir = scratch("lib-video-kind");
+        let path = write(&dir, "take.webm", b"x");
+        assert_eq!(read_take(&path).unwrap().kind, TakeKind::Video);
+    }
+
+    #[test]
+    fn lists_gif_exports_tagged_as_gif() {
+        let dir = scratch("lib-gif");
+        let path = write(&dir, "take.gif", b"GIF89a");
+
+        let take = read_take(&path).expect("a gif export should be listed");
+
+        assert_eq!(take.name, "take.gif");
+        assert_eq!(take.kind, TakeKind::Gif);
+    }
+
+    #[test]
+    fn take_kind_serializes_lowercase() {
+        assert_eq!(serde_json::to_string(&TakeKind::Gif).unwrap(), "\"gif\"");
+        assert_eq!(
+            serde_json::to_string(&TakeKind::Video).unwrap(),
+            "\"video\""
+        );
     }
 
     #[test]

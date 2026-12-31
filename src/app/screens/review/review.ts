@@ -1,4 +1,4 @@
-import {Component, ElementRef, inject, OnInit, signal, viewChild} from '@angular/core';
+import {Component, computed, ElementRef, inject, OnInit, signal, viewChild} from '@angular/core';
 import {ActivatedRoute, Router} from '@angular/router';
 import {convertFileSrc} from '@tauri-apps/api/core';
 import {TauriService} from '../../core/tauri.service';
@@ -7,9 +7,12 @@ import {describeError} from '../../core/recording.service';
 import {WindowFrame} from '../../shared/window-frame/window-frame';
 import {Icon} from '../../shared/icon/icon';
 
-type ExportKind = 'mp4' | 'gif';
+type ExportKind = 'mp4' | 'gif' | 'convert';
+export type TrimMode = 'precise' | 'fast';
 
 const MIN_TRIM_SECONDS = 0.5;
+/** Matches the backend: re-encoding is cheap enough to be the default below this. */
+export const PRECISE_DEFAULT_MAX_SECONDS = 60;
 
 @Component({
     selector: 'app-review',
@@ -34,6 +37,23 @@ export class Review implements OnInit {
     readonly trimEnd = signal(0);
     readonly exporting = signal<ExportKind | null>(null);
     readonly loadError = signal<string | null>(null);
+    readonly canConvert = signal(false);
+
+    readonly trimModes: readonly {value: TrimMode; label: string}[] = [
+        {value: 'precise', label: 'Precise'},
+        {value: 'fast', label: 'Fast'},
+    ];
+
+    /** Null until the user picks a mode, so the default can follow the span length. */
+    readonly trimModeChoice = signal<TrimMode | null>(null);
+    readonly trimMode = computed<TrimMode>(
+        () =>
+            this.trimModeChoice() ??
+            (this.trimEnd() - this.trimStart() < PRECISE_DEFAULT_MAX_SECONDS ? 'precise' : 'fast'),
+    );
+
+    readonly isGif = computed(() => /\.gif$/i.test(this.videoPath()));
+    readonly isWebm = computed(() => /\.webm$/i.test(this.videoPath()));
 
     ngOnInit(): void {
         const path = this.route.snapshot.queryParamMap.get('path');
@@ -41,8 +61,7 @@ export class Review implements OnInit {
             void this.router.navigate(['/library']);
             return;
         }
-        this.videoPath.set(path);
-        this.videoUrl.set(convertFileSrc(path));
+        this.load(path);
     }
 
     get fileName(): string {
@@ -55,18 +74,20 @@ export class Review implements OnInit {
             return;
         }
         this.loadError.set(null);
+        this.canConvert.set(false);
         this.duration.set(video.duration);
         this.trimStart.set(0);
         this.trimEnd.set(video.duration);
     }
 
     onLoadError(): void {
-        // Most often an unplayable container (MKV) or a file the asset protocol
-        // is not scoped to, both of which otherwise fail silently.
-        const extension = this.fileName.split('.').pop()?.toLowerCase() ?? '';
+        // WebView2 and WebKit play MP4 and WebM, but not Matroska. Anything else
+        // is usually a file the asset protocol is not scoped to.
+        const isMkv = this.fileName.split('.').pop()?.toLowerCase() === 'mkv';
+        this.canConvert.set(isMkv);
         this.loadError.set(
-            extension === 'mkv' || extension === 'webm'
-                ? `This window cannot play .${extension} files. The take is still saved, and export works.`
+            isMkv
+                ? 'This window cannot play .mkv files. The take is still saved, and you can convert it to MP4 to watch it here.'
                 : 'Could not load this take for playback.',
         );
     }
@@ -123,26 +144,43 @@ export class Review implements OnInit {
         return `${minutes}:${String(rest).padStart(2, '0')}`;
     }
 
-    async exportAs(kind: ExportKind): Promise<void> {
+    async exportAs(kind: 'mp4' | 'gif'): Promise<void> {
         if (this.exporting()) {
             return;
         }
         this.exporting.set(kind);
         this.toast.show(kind === 'gif' ? 'Rendering GIF…' : 'Rendering MP4…');
 
-        const command = kind === 'gif' ? 'export_gif' : 'trim_video';
+        const range = {path: this.videoPath(), startSecs: this.trimStart(), endSecs: this.trimEnd()};
         try {
-            await this.tauri.invoke<string>(command, {
-                path: this.videoPath(),
-                startSecs: this.trimStart(),
-                endSecs: this.trimEnd(),
-            });
+            if (kind === 'gif') {
+                await this.tauri.invoke<string>('export_gif', range);
+            } else {
+                await this.tauri.invoke<string>('trim_video', {...range, mode: this.trimMode()});
+            }
             this.toast.show(
                 kind === 'gif' ? 'GIF saved to your library' : 'MP4 saved to your library',
                 'success',
             );
         } catch (e) {
             this.toast.show(describeError(e, 'Export failed'), 'error');
+        } finally {
+            this.exporting.set(null);
+        }
+    }
+
+    async convertToMp4(): Promise<void> {
+        if (this.exporting()) {
+            return;
+        }
+        this.exporting.set('convert');
+        this.toast.show('Converting to MP4…');
+        try {
+            const converted = await this.tauri.invoke<string>('convert_to_mp4', {path: this.videoPath()});
+            this.toast.show('MP4 saved to your library', 'success');
+            this.load(converted);
+        } catch (e) {
+            this.toast.show(describeError(e, 'Conversion failed'), 'error');
         } finally {
             this.exporting.set(null);
         }
@@ -156,6 +194,16 @@ export class Review implements OnInit {
         } catch (e) {
             this.toast.show(describeError(e, 'Could not discard take'), 'error');
         }
+    }
+
+    private load(path: string): void {
+        this.loadError.set(null);
+        this.canConvert.set(false);
+        this.duration.set(0);
+        this.currentTime.set(0);
+        this.isPlaying.set(false);
+        this.videoPath.set(path);
+        this.videoUrl.set(convertFileSrc(path));
     }
 
     private seekTo(seconds: number): void {

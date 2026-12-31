@@ -41,6 +41,17 @@ export interface Take {
     /** Seconds since the Unix epoch. */
     modifiedTime: number;
     hasSrt: boolean;
+    kind: TakeKind;
+    durationSecs?: number | null;
+    thumbnail?: string | null;
+}
+
+export type TakeKind = 'video' | 'gif';
+
+export interface TakeMedia {
+    absolutePath: string;
+    durationSecs: number | null;
+    thumbnail: string | null;
 }
 
 export interface RecordingState {

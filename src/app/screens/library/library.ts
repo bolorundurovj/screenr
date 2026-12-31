@@ -1,5 +1,6 @@
 import {Component, computed, inject, OnInit, signal} from '@angular/core';
 import {Router} from '@angular/router';
+import {convertFileSrc} from '@tauri-apps/api/core';
 import {TauriService} from '../../core/tauri.service';
 import {ToastService} from '../../core/toast.service';
 import {describeError} from '../../core/recording.service';
@@ -61,6 +62,10 @@ export class Library implements OnInit {
             return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
         }
         return `${(bytes / 1024).toFixed(0)} KB`;
+    }
+
+    previewUrl(take: Take): string {
+        return convertFileSrc(take.absolutePath);
     }
 
     open(take: Take): void {

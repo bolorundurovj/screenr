@@ -1,6 +1,14 @@
 <app-window-frame title="Review take" [subtitle]="fileName" [showDone]="true" (done)="router.navigate(['/library'])">
     <div class="flex h-full flex-col gap-4 overflow-y-auto bg-surface-2 p-5">
         <div class="relative overflow-hidden rounded-xl bg-black">
+            @if (isGif()) {
+            <img
+                [src]="videoUrl()"
+                [alt]="fileName"
+                class="aspect-video w-full object-contain"
+                (error)="onLoadError()"
+            />
+            } @else {
             <video
                 #player
                 [src]="videoUrl()"
@@ -10,15 +18,21 @@
                 (error)="onLoadError()"
                 (ended)="isPlaying.set(false)"
             ></video>
-
-            @if (loadError(); as message) {
-            <p
-                class="absolute inset-x-0 top-1/2 -translate-y-1/2 px-6 text-center text-[13px] leading-relaxed text-white/80"
-            >
-                {{ message }}
-            </p>
-            }
-
+            } @if (loadError(); as message) {
+            <div class="absolute inset-x-0 top-1/2 flex -translate-y-1/2 flex-col items-center gap-3 px-6">
+                <p class="text-center text-[13px] leading-relaxed text-white/80">{{ message }}</p>
+                @if (canConvert()) {
+                <button
+                    type="button"
+                    (click)="convertToMp4()"
+                    [disabled]="!!exporting()"
+                    class="h-9 rounded-[10px] bg-accent px-4 text-[13px] font-semibold text-white transition-colors hover:bg-accent-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70 disabled:cursor-progress disabled:opacity-60"
+                >
+                    {{ exporting() === 'convert' ? 'Converting…' : 'Convert to MP4' }}
+                </button>
+                }
+            </div>
+            } @if (!isGif()) {
             <button
                 type="button"
                 (click)="togglePlay()"
@@ -33,8 +47,10 @@
             >
                 {{ format(currentTime()) }} / {{ format(duration()) }}
             </span>
+            }
         </div>
 
+        @if (!isGif()) {
         <section class="flex flex-col gap-3 rounded-xl border border-border-soft bg-surface p-4">
             <div class="flex items-baseline justify-between gap-3">
                 <h2 class="text-[11.5px] font-semibold tracking-wide text-ink-2">Trim</h2>
@@ -68,7 +84,31 @@
                     (input)="setTrimEnd($any($event.target).value)"
                 />
             </label>
+
+            <div class="flex flex-wrap items-center justify-between gap-3 border-t border-border-soft pt-3">
+                <div role="radiogroup" aria-label="MP4 cut" class="flex rounded-[10px] border border-border p-0.5">
+                    @for (mode of trimModes; track mode.value) {
+                    <button
+                        type="button"
+                        role="radio"
+                        [attr.aria-checked]="trimMode() === mode.value"
+                        (click)="trimModeChoice.set(mode.value)"
+                        [class]="
+                            'h-7 rounded-lg px-3 text-[12px] font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ' +
+                            (trimMode() === mode.value ? 'bg-accent text-white' : 'text-muted hover:bg-hover')
+                        "
+                    >
+                        {{ mode.label }}
+                    </button>
+                    }
+                </div>
+                <p class="text-[11.5px] text-muted">
+                    @if (trimMode() === 'precise') { Re-encodes for a frame-exact cut. } @else if (isWebm()) { WebM is
+                    always re-encoded to MP4. } @else { Copies the video, cutting on the nearest keyframe. }
+                </p>
+            </div>
         </section>
+        }
 
         <div class="mt-auto flex flex-wrap items-center justify-between gap-3">
             <button
@@ -79,6 +119,7 @@
                 Discard
             </button>
 
+            @if (!isGif()) {
             <div class="flex gap-2">
                 <button
                     type="button"
@@ -97,6 +138,7 @@
                     {{ exporting() === 'mp4' ? 'Rendering…' : 'Export MP4' }}
                 </button>
             </div>
+            }
         </div>
     </div>
 </app-window-frame>

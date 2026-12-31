@@ -16,6 +16,7 @@ function take(over: Partial<Take> = {}): Take {
         size: 10 * MB,
         modifiedTime: 1_700_000_000,
         hasSrt: false,
+        kind: 'video',
         ...over,
     };
 }
@@ -34,6 +35,19 @@ function createLibrary(takes: Take[] = []) {
     });
 
     return {library: TestBed.runInInjectionContext(() => new Library()), invoke};
+}
+
+async function renderFixture(takes: Take[]) {
+    const harness = createLibrary(takes);
+    const fixture = TestBed.createComponent(Library);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    return {...harness, fixture, element: fixture.nativeElement as HTMLElement};
+}
+
+async function renderLibrary(takes: Take[]) {
+    return (await renderFixture(takes)).element;
 }
 
 describe('Library', () => {
@@ -132,6 +146,43 @@ describe('Library', () => {
             await library.confirmDelete(first);
 
             expect(library.takes().map((t) => t.name)).toEqual(['second.mp4']);
+        });
+    });
+
+    describe('GIF exports', () => {
+        const gif = take({
+            name: 'ScreenR-1.gif',
+            absolutePath: 'C:/Videos/ScreenR/ScreenR-1.gif',
+            kind: 'gif',
+        });
+
+        it('renders a GIF row with an image preview and a badge', async () => {
+            const element = await renderLibrary([take(), gif]);
+
+            const row = element.querySelector('[data-kind="gif"]');
+            expect(row).not.toBeNull();
+            expect(row?.textContent).toContain('ScreenR-1.gif');
+            expect(row?.textContent).toContain('GIF');
+            expect(row?.querySelector('img')?.getAttribute('src')).toContain('ScreenR-1.gif');
+        });
+
+        it('keeps the play placeholder for video rows', async () => {
+            const element = await renderLibrary([take()]);
+
+            const row = element.querySelector('[data-kind="video"]');
+            expect(row).not.toBeNull();
+            expect(row?.querySelector('img')).toBeNull();
+        });
+
+        it('opens a GIF in Review like any other take', async () => {
+            const {library} = createLibrary([gif]);
+            const router = TestBed.inject(Router);
+
+            library.open(gif);
+
+            expect(router.navigate).toHaveBeenCalledWith(['/review'], {
+                queryParams: {path: gif.absolutePath},
+            });
         });
     });
 

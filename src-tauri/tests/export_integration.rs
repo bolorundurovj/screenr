@@ -61,9 +61,8 @@ fn trimming_produces_a_shorter_clip_beside_the_source() {
     let source = dir.join("take.mp4");
     assert!(make_clip(&source, 6), "could not synthesise a clip");
 
-    let out = export::trim_video(source.to_string_lossy().to_string(), 1.0, 4.0)
+    let out = export::trim_to_mp4(&source, 1.0, 4.0, Some(export::TrimMode::Fast))
         .expect("trim should succeed");
-    let out = PathBuf::from(out);
 
     assert!(out.exists(), "trimmed file was not written");
     assert_eq!(
@@ -87,12 +86,11 @@ fn trimming_twice_does_not_overwrite_the_first_export() {
     let source = dir.join("take.mp4");
     assert!(make_clip(&source, 4), "could not synthesise a clip");
 
-    let path = source.to_string_lossy().to_string();
-    let first = export::trim_video(path.clone(), 0.0, 2.0).expect("first trim");
-    let second = export::trim_video(path, 0.0, 2.0).expect("second trim");
+    let first = export::trim_to_mp4(&source, 0.0, 2.0, None).expect("first trim");
+    let second = export::trim_to_mp4(&source, 0.0, 2.0, None).expect("second trim");
 
     assert_ne!(first, second);
-    assert!(Path::new(&first).exists() && Path::new(&second).exists());
+    assert!(first.exists() && second.exists());
 }
 
 #[test]
@@ -102,15 +100,8 @@ fn gif_export_writes_a_real_gif() {
     let source = dir.join("take.mp4");
     assert!(make_clip(&source, 3), "could not synthesise a clip");
 
-    let out = export::export_gif(
-        source.to_string_lossy().to_string(),
-        0.0,
-        2.0,
-        Some(10),
-        Some(160),
-    )
-    .expect("gif export should succeed");
-    let out = PathBuf::from(out);
+    let out = export::render_gif(&source, 0.0, 2.0, Some(10), Some(160))
+        .expect("gif export should succeed");
 
     assert_eq!(out.extension().unwrap(), "gif");
     let bytes = std::fs::read(&out).expect("gif should be readable");
@@ -129,9 +120,8 @@ fn an_out_of_range_trim_fails_before_touching_ffmpeg() {
     let source = dir.join("take.mp4");
     assert!(make_clip(&source, 2), "could not synthesise a clip");
 
-    let path = source.to_string_lossy().to_string();
-    assert!(export::trim_video(path.clone(), 5.0, 1.0).is_err());
-    assert!(export::trim_video(path, 1.0, 1.0).is_err());
+    assert!(export::trim_to_mp4(&source, 5.0, 1.0, None).is_err());
+    assert!(export::trim_to_mp4(&source, 1.0, 1.0, None).is_err());
 }
 
 #[test]
@@ -325,4 +315,163 @@ fn retiming_a_webm_keeps_it_webm() {
         before * 2.0
     );
     assert!(!dir.join("take.retimed.webm").exists());
+}
+
+fn probe(path: &Path, select: Option<&str>, entry: &str) -> String {
+    let mut command = std::process::Command::new("ffprobe");
+    command.args(["-v", "error"]);
+    if let Some(select) = select {
+        command.args(["-select_streams", select]);
+    }
+    let output = command
+        .args(["-show_entries", entry])
+        .args(["-of", "default=noprint_wrappers=1:nokey=1"])
+        .arg(path)
+        .output()
+        .expect("ffprobe");
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_string()
+}
+
+fn make_clip_with_audio(path: &Path, seconds: u32, video: &[&str], audio: &str) -> bool {
+    let ok = FfmpegCommand::new()
+        .args(["-y", "-f", "lavfi"])
+        .args([
+            "-i",
+            &format!("testsrc=size=320x240:rate=30:duration={seconds}"),
+        ])
+        .args(["-f", "lavfi"])
+        .args(["-i", &format!("sine=frequency=440:duration={seconds}")])
+        .args(video)
+        .args(["-pix_fmt", "yuv420p", "-g", "15", "-c:a", audio])
+        .arg(path.to_string_lossy().to_string())
+        .spawn()
+        .and_then(|mut child| child.wait())
+        .map(|status| status.success())
+        .unwrap_or(false);
+
+    ok && path.exists()
+}
+
+fn assert_playable_mp4(out: &Path) {
+    assert_eq!(out.extension().unwrap(), "mp4");
+    assert!(
+        probe(out, None, "format=format_name").contains("mp4"),
+        "{} is not an MP4 container",
+        out.display()
+    );
+    assert_eq!(probe(out, Some("v:0"), "stream=codec_name"), "h264");
+    assert_eq!(probe(out, Some("a:0"), "stream=codec_name"), "aac");
+}
+
+#[test]
+#[ignore = "needs ffmpeg"]
+fn precise_trim_cuts_on_the_exact_frame() {
+    let dir = scratch("trim-precise");
+    let source = dir.join("take.mp4");
+    // One keyframe for the whole clip, so a stream copy could not land on 1.3s.
+    let made = FfmpegCommand::new()
+        .args(["-y", "-f", "lavfi"])
+        .args(["-i", "testsrc=size=320x240:rate=30:duration=6"])
+        .args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "300"])
+        .arg(source.to_string_lossy().to_string())
+        .spawn()
+        .and_then(|mut child| child.wait())
+        .map(|status| status.success())
+        .unwrap_or(false);
+    assert!(made, "could not synthesise a clip");
+
+    let out = export::trim_to_mp4(&source, 1.3, 2.8, Some(export::TrimMode::Precise))
+        .expect("precise trim");
+
+    let trimmed = duration_of(&out);
+    assert!(
+        (trimmed - 1.5).abs() < 0.15,
+        "expected about 1.5s, got {trimmed}s"
+    );
+}
+
+#[test]
+#[ignore = "needs ffmpeg"]
+fn trimming_an_mp4_writes_an_mp4() {
+    let dir = scratch("trim-mp4-format");
+    let source = dir.join("take.mp4");
+    assert!(
+        make_clip_with_audio(&source, 3, &["-c:v", "libx264"], "aac"),
+        "could not synthesise an mp4"
+    );
+
+    let out = export::trim_to_mp4(&source, 0.5, 2.5, Some(export::TrimMode::Fast)).expect("trim");
+
+    assert_eq!(out.file_name().unwrap(), "take-trimmed.mp4");
+    assert_playable_mp4(&out);
+}
+
+#[test]
+#[ignore = "needs ffmpeg"]
+fn trimming_an_mkv_writes_an_mp4() {
+    let dir = scratch("trim-mkv-format");
+    let source = dir.join("take.mkv");
+    assert!(
+        make_clip_with_audio(&source, 3, &["-c:v", "libx264"], "aac"),
+        "could not synthesise an mkv"
+    );
+
+    let out = export::trim_to_mp4(&source, 0.5, 2.5, Some(export::TrimMode::Fast)).expect("trim");
+
+    assert_playable_mp4(&out);
+}
+
+#[test]
+#[ignore = "needs ffmpeg"]
+fn trimming_a_webm_reencodes_to_an_mp4() {
+    let dir = scratch("trim-webm-format");
+    let source = dir.join("take.webm");
+    assert!(
+        make_clip_with_audio(
+            &source,
+            3,
+            &[
+                "-c:v",
+                "libvpx-vp9",
+                "-deadline",
+                "realtime",
+                "-cpu-used",
+                "8"
+            ],
+            "libopus",
+        ),
+        "could not synthesise a webm"
+    );
+
+    let out = export::trim_to_mp4(&source, 0.5, 2.5, Some(export::TrimMode::Fast)).expect("trim");
+
+    assert_playable_mp4(&out);
+    let trimmed = duration_of(&out);
+    assert!(
+        (trimmed - 2.0).abs() < 0.3,
+        "expected about 2s, got {trimmed}s"
+    );
+}
+
+#[test]
+#[ignore = "needs ffmpeg"]
+fn converting_an_mkv_keeps_the_whole_take() {
+    let dir = scratch("convert-mkv");
+    let source = dir.join("take.mkv");
+    assert!(
+        make_clip_with_audio(&source, 3, &["-c:v", "libx264"], "aac"),
+        "could not synthesise an mkv"
+    );
+
+    let out = export::convert_file_to_mp4(&source).expect("convert");
+
+    assert_eq!(out.file_name().unwrap(), "take.mp4");
+    assert_playable_mp4(&out);
+    assert!((duration_of(&out) - duration_of(&source)).abs() < 0.2);
+    assert!(source.exists(), "the original take should be kept");
 }
