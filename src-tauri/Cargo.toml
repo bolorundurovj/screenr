@@ -45,6 +45,9 @@ windows-capture = "1.5"
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+device_query = "4"
+
 [dev-dependencies]
 regex = "1"
 

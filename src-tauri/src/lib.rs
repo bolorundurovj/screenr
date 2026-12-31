@@ -1,5 +1,6 @@
 pub mod audio;
 pub mod capture;
+pub mod cursor;
 pub mod export;
 pub mod library;
 pub mod overlay;

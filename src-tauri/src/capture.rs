@@ -160,12 +160,14 @@ enum CaptureTarget {
         frames: Receiver<Frame>,
         latest: Option<RgbaImage>,
         size: (u32, u32),
+        bounds: Bounds,
     },
     /// A display whose driver refused a capture session.
     PolledDisplay {
         monitor: Monitor,
         latest: Option<RgbaImage>,
         size: (u32, u32),
+        bounds: Bounds,
     },
     Window {
         window: Window,
@@ -221,6 +223,12 @@ impl CaptureTarget {
                     monitor.width().unwrap_or(1920),
                     monitor.height().unwrap_or(1080),
                 );
+                let bounds = (
+                    monitor.x().unwrap_or(0),
+                    monitor.y().unwrap_or(0),
+                    size.0,
+                    size.1,
+                );
 
                 match monitor.video_recorder() {
                     Ok((recorder, frames)) => {
@@ -232,6 +240,7 @@ impl CaptureTarget {
                             frames,
                             latest: None,
                             size,
+                            bounds,
                         })
                     }
                     // Some drivers refuse a session. Polling is much slower but
@@ -242,6 +251,7 @@ impl CaptureTarget {
                             monitor,
                             latest: None,
                             size,
+                            bounds,
                         })
                     }
                 }
@@ -318,6 +328,42 @@ impl CaptureTarget {
         }
     }
 
+    /// Each window read is an OS query, so callers refresh moving windows on an
+    /// interval rather than every frame.
+    fn bounds(&self) -> Option<Bounds> {
+        let window = match self {
+            CaptureTarget::Display { bounds, .. } | CaptureTarget::PolledDisplay { bounds, .. } => {
+                return Some(*bounds)
+            }
+            CaptureTarget::Window { window, .. } => window,
+            #[cfg(target_os = "windows")]
+            CaptureTarget::StreamedWindow { window, .. } => window,
+        };
+        Some((
+            window.x().ok()?,
+            window.y().ok()?,
+            window.width().ok()?,
+            window.height().ok()?,
+        ))
+    }
+
+    fn is_window(&self) -> bool {
+        !matches!(
+            self,
+            CaptureTarget::Display { .. } | CaptureTarget::PolledDisplay { .. }
+        )
+    }
+
+    fn frame_mut(&mut self) -> Option<&mut RgbaImage> {
+        match self {
+            CaptureTarget::Display { latest, .. }
+            | CaptureTarget::PolledDisplay { latest, .. }
+            | CaptureTarget::Window { latest, .. } => latest.as_mut(),
+            #[cfg(target_os = "windows")]
+            CaptureTarget::StreamedWindow { latest, .. } => latest.as_mut(),
+        }
+    }
+
     /// The frame most recently taken, reused when the source produced none.
     fn frame(&self) -> Option<&RgbaImage> {
         match self {
@@ -329,6 +375,10 @@ impl CaptureTarget {
         }
     }
 }
+
+type Bounds = (i32, i32, u32, u32);
+
+const WINDOW_BOUNDS_REFRESH: Duration = Duration::from_millis(100);
 
 fn find_window(id: u32) -> Option<Window> {
     Window::all()
@@ -936,6 +986,10 @@ pub fn start_recording(
         let passthrough = targets.len() == 1;
         let mut advanced_sources: Vec<usize> = Vec::with_capacity(targets.len());
 
+        let mut cursor = settings.show_cursor.then(crate::cursor::Sampler::new);
+        let mut target_bounds: Vec<Option<Bounds>> = targets.iter().map(|t| t.bounds()).collect();
+        let mut bounds_read_at = std::time::Instant::now();
+
         let started_at = std::time::Instant::now();
         let mut paused_total = Duration::ZERO;
         let mut paused_since: Option<std::time::Instant> = None;
@@ -986,6 +1040,29 @@ pub fn start_recording(
             for (index, target) in targets.iter_mut().enumerate() {
                 if target.advance() && target.frame().is_some() {
                     advanced_sources.push(index);
+                }
+            }
+
+            // Drawn onto each new capture before compositing, so the
+            // passthrough path carries it too.
+            if let Some(sampler) = cursor.as_mut().filter(|_| !advanced_sources.is_empty()) {
+                if bounds_read_at.elapsed() >= WINDOW_BOUNDS_REFRESH {
+                    bounds_read_at = std::time::Instant::now();
+                    for (target, bounds) in targets.iter().zip(target_bounds.iter_mut()) {
+                        if target.is_window() {
+                            *bounds = target.bounds();
+                        }
+                    }
+                }
+                if let Some(pointer) = sampler.sample() {
+                    for &index in &advanced_sources {
+                        let (Some(bounds), Some(frame)) =
+                            (target_bounds[index], targets[index].frame_mut())
+                        else {
+                            continue;
+                        };
+                        crate::cursor::draw(frame, &pointer, bounds);
+                    }
                 }
             }
 
