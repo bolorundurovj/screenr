@@ -3,7 +3,7 @@ import {Router} from '@angular/router';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import {Library} from './library';
 import {TauriService} from '../../core/tauri.service';
-import {Take} from '../../core/models';
+import {Take, TakeMedia} from '../../core/models';
 
 const KB = 1024;
 const MB = KB * 1024;
@@ -25,16 +25,23 @@ function createLibrary(takes: Take[] = []) {
     const invoke = vi.fn((cmd: string) =>
         cmd === 'get_takes' ? Promise.resolve(takes) : Promise.resolve(undefined),
     );
+    const handlers = new Map<string, (event: {payload: unknown}) => void>();
+    const unlisten = vi.fn();
+    const listen = vi.fn((event: string, handler: (event: {payload: unknown}) => void) => {
+        handlers.set(event, handler);
+        return Promise.resolve(unlisten);
+    });
+    const emit = (event: string, payload: unknown) => handlers.get(event)?.({payload});
 
     TestBed.resetTestingModule();
     TestBed.configureTestingModule({
         providers: [
-            {provide: TauriService, useValue: {invoke, listen: vi.fn()}},
+            {provide: TauriService, useValue: {invoke, listen}},
             {provide: Router, useValue: {navigate: vi.fn()}},
         ],
     });
 
-    return {library: TestBed.runInInjectionContext(() => new Library()), invoke};
+    return {library: TestBed.runInInjectionContext(() => new Library()), invoke, listen, emit, unlisten};
 }
 
 async function renderFixture(takes: Take[]) {
@@ -48,6 +55,15 @@ async function renderFixture(takes: Take[]) {
 
 async function renderLibrary(takes: Take[]) {
     return (await renderFixture(takes)).element;
+}
+
+function media(over: Partial<TakeMedia> = {}): TakeMedia {
+    return {
+        absolutePath: 'C:/Videos/ScreenR/ScreenR-1.mp4',
+        durationSecs: 83,
+        thumbnail: 'data:image/jpeg;base64,AAAA',
+        ...over,
+    };
 }
 
 describe('Library', () => {
@@ -183,6 +199,106 @@ describe('Library', () => {
             expect(router.navigate).toHaveBeenCalledWith(['/review'], {
                 queryParams: {path: gif.absolutePath},
             });
+        });
+    });
+
+    describe('duration formatting', () => {
+        let library: Library;
+
+        beforeEach(() => {
+            library = createLibrary().library;
+        });
+
+        it('uses minutes and padded seconds', () => {
+            expect(library.formatDuration(83)).toBe('1:23');
+            expect(library.formatDuration(5)).toBe('0:05');
+        });
+
+        it('adds hours for long takes', () => {
+            expect(library.formatDuration(3725)).toBe('1:02:05');
+        });
+
+        it('rounds fractional seconds', () => {
+            expect(library.formatDuration(59.6)).toBe('1:00');
+        });
+
+        it('is empty when the duration is unknown', () => {
+            expect(library.formatDuration(null)).toBe('');
+            expect(library.formatDuration(undefined)).toBe('');
+            expect(library.formatDuration(Number.NaN)).toBe('');
+        });
+    });
+
+    describe('thumbnails and duration', () => {
+        it('listens for media before asking for the listing', async () => {
+            const {library, invoke, listen} = createLibrary([take()]);
+
+            await library.ngOnInit();
+
+            expect(listen).toHaveBeenCalledWith('take_media', expect.any(Function));
+            expect(listen.mock.invocationCallOrder[0]).toBeLessThan(invoke.mock.invocationCallOrder[0]);
+        });
+
+        it('renders cached media returned with the listing', async () => {
+            const element = await renderLibrary([
+                take({durationSecs: 83, thumbnail: 'data:image/jpeg;base64,AAAA'}),
+            ]);
+
+            const row = element.querySelector('[data-kind="video"]');
+            expect(row?.querySelector('[data-poster]')?.getAttribute('src')).toBe(
+                'data:image/jpeg;base64,AAAA',
+            );
+            expect(row?.querySelector('[data-duration]')?.textContent?.trim()).toBe('1:23');
+        });
+
+        it('shows the play placeholder until media arrives', async () => {
+            const element = await renderLibrary([take()]);
+
+            const row = element.querySelector('[data-kind="video"]');
+            expect(row?.querySelector('[data-poster]')).toBeNull();
+            expect(row?.querySelector('[data-duration]')).toBeNull();
+        });
+
+        it('fills a row in when its take_media event arrives', async () => {
+            const {fixture, element, emit} = await renderFixture([take()]);
+
+            emit('take_media', media());
+            fixture.detectChanges();
+
+            const row = element.querySelector('[data-kind="video"]');
+            expect(row?.querySelector('[data-poster]')?.getAttribute('src')).toBe(
+                'data:image/jpeg;base64,AAAA',
+            );
+            expect(row?.querySelector('[data-duration]')?.textContent?.trim()).toBe('1:23');
+        });
+
+        it('only updates the take the event names', async () => {
+            const first = take({absolutePath: 'a'});
+            const second = take({absolutePath: 'b'});
+            const {library} = createLibrary([first, second]);
+            await library.load();
+
+            library.applyMedia(media({absolutePath: 'b', durationSecs: 7}));
+
+            expect(library.takes()[0].durationSecs).toBeUndefined();
+            expect(library.takes()[1].durationSecs).toBe(7);
+        });
+
+        it('keeps media that arrived before the listing resolved', async () => {
+            const {library} = createLibrary([take()]);
+
+            library.applyMedia(media({durationSecs: 12}));
+            await library.load();
+
+            expect(library.takes()[0].durationSecs).toBe(12);
+        });
+
+        it('stops listening when the screen is destroyed', async () => {
+            const {fixture, unlisten} = await renderFixture([take()]);
+
+            fixture.destroy();
+
+            expect(unlisten).toHaveBeenCalled();
         });
     });
 

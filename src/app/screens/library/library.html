@@ -18,9 +18,20 @@
                 />
                 } @else {
                 <span
-                    class="grid h-11 w-[74px] flex-none place-items-center rounded-[7px] bg-[repeating-linear-gradient(135deg,#1d2734_0_8px,#222d3b_8px_16px)] text-white/60"
+                    class="relative grid h-11 w-[74px] flex-none place-items-center overflow-hidden rounded-[7px] bg-[repeating-linear-gradient(135deg,#1d2734_0_8px,#222d3b_8px_16px)] text-white/60"
                 >
+                    @if (take.thumbnail) {
+                    <img [src]="take.thumbnail" alt="" data-poster class="absolute inset-0 size-full object-cover" />
+                    } @else {
                     <app-icon name="play" [size]="16" />
+                    } @if (formatDuration(take.durationSecs); as duration) {
+                    <span
+                        data-duration
+                        class="absolute right-1 bottom-1 rounded-[4px] bg-black/70 px-1 text-[10px] leading-[14px] font-semibold text-white tabular-nums"
+                    >
+                        {{ duration }}
+                    </span>
+                    }
                 </span>
                 }
                 <span class="flex min-w-0 flex-col gap-0.5">

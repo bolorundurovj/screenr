@@ -1,4 +1,4 @@
-import {Component, computed, inject, OnInit, signal} from '@angular/core';
+import {Component, computed, DestroyRef, inject, OnInit, signal} from '@angular/core';
 import {Router} from '@angular/router';
 import {convertFileSrc} from '@tauri-apps/api/core';
 import {TauriService} from '../../core/tauri.service';
@@ -6,7 +6,7 @@ import {ToastService} from '../../core/toast.service';
 import {describeError} from '../../core/recording.service';
 import {WindowFrame} from '../../shared/window-frame/window-frame';
 import {Icon} from '../../shared/icon/icon';
-import {Take} from '../../core/models';
+import {Take, TakeMedia} from '../../core/models';
 
 @Component({
     selector: 'app-library',
@@ -16,7 +16,11 @@ import {Take} from '../../core/models';
 export class Library implements OnInit {
     private tauri = inject(TauriService);
     private toast = inject(ToastService);
+    private destroyRef = inject(DestroyRef);
     readonly router = inject(Router);
+
+    /** Media can arrive before the listing resolves, so it is kept and merged. */
+    private readonly media = new Map<string, TakeMedia>();
 
     readonly takes = signal<Take[]>([]);
     readonly loading = signal(true);
@@ -33,13 +37,35 @@ export class Library implements OnInit {
     });
 
     async ngOnInit(): Promise<void> {
+        // Listen before listing, so no poster generated in between is lost.
+        const unlisten = await this.tauri.listen<TakeMedia>('take_media', (event) =>
+            this.applyMedia(event.payload),
+        );
+        this.destroyRef.onDestroy(() => unlisten?.());
         await this.load();
+    }
+
+    applyMedia(media: TakeMedia): void {
+        this.media.set(media.absolutePath, media);
+        this.takes.update((takes) =>
+            takes.map((take) =>
+                take.absolutePath === media.absolutePath ? this.withMedia(take, media) : take,
+            ),
+        );
+    }
+
+    private withMedia(take: Take, media: TakeMedia | undefined): Take {
+        if (!media) {
+            return take;
+        }
+        return {...take, durationSecs: media.durationSecs, thumbnail: media.thumbnail};
     }
 
     async load(): Promise<void> {
         this.loading.set(true);
         try {
-            this.takes.set(await this.tauri.invoke<Take[]>('get_takes'));
+            const takes = await this.tauri.invoke<Take[]>('get_takes');
+            this.takes.set(takes.map((take) => this.withMedia(take, this.media.get(take.absolutePath))));
         } catch (e) {
             this.toast.show(describeError(e, 'Could not read the library'), 'error');
         } finally {
@@ -62,6 +88,19 @@ export class Library implements OnInit {
             return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
         }
         return `${(bytes / 1024).toFixed(0)} KB`;
+    }
+
+    formatDuration(secs: number | null | undefined): string {
+        if (secs == null || !Number.isFinite(secs) || secs < 0) {
+            return '';
+        }
+        const total = Math.round(secs);
+        const hours = Math.floor(total / 3600);
+        const minutes = Math.floor((total % 3600) / 60);
+        const seconds = String(total % 60).padStart(2, '0');
+        return hours > 0
+            ? `${hours}:${String(minutes).padStart(2, '0')}:${seconds}`
+            : `${minutes}:${seconds}`;
     }
 
     previewUrl(take: Take): string {
