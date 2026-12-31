@@ -12,6 +12,8 @@ use serde::Serialize;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State};
+#[cfg(desktop)]
+use tauri_plugin_global_shortcut::{GlobalShortcut, Modifiers, Shortcut, ShortcutState};
 
 pub struct AppState {
     pub is_recording: Arc<AtomicBool>,
@@ -117,26 +119,90 @@ fn retry_encoder_download(app: AppHandle, state: State<'_, AppState>) -> Encoder
 /// Registered here rather than from the webview so it keeps working while the
 /// main window is hidden or unfocused, which is the whole point of it.
 #[cfg(desktop)]
-fn register_shortcuts(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
-    use tauri::Emitter;
-    use tauri_plugin_global_shortcut::{
-        Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState,
-    };
+fn register_shortcuts(
+    app: &tauri::AppHandle,
+    accelerator: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    app.plugin(tauri_plugin_global_shortcut::Builder::new().build())?;
 
-    let toggle = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyR);
+    let toggle = parse_shortcut(accelerator).or_else(|e| {
+        eprintln!("ignoring saved shortcut: {e}");
+        parse_shortcut(&settings::default_shortcut())
+    })?;
+    register_toggle(app, toggle)?;
+    Ok(())
+}
 
-    app.plugin(
-        tauri_plugin_global_shortcut::Builder::new()
-            .with_handler(move |app, shortcut, event| {
-                // Fires on press and release; acting on both would toggle twice.
-                if shortcut == &toggle && event.state() == ShortcutState::Pressed {
-                    let _ = app.emit("shortcut_toggle_recording", ());
-                }
-            })
-            .build(),
-    )?;
+/// A bare key or Shift alone is refused: claimed system-wide it would swallow
+/// ordinary typing in every other app.
+#[cfg(desktop)]
+pub fn parse_shortcut(accelerator: &str) -> Result<Shortcut, String> {
+    let accelerator = accelerator.trim();
+    if accelerator.is_empty() {
+        return Err("Choose a shortcut".to_string());
+    }
+    let shortcut: Shortcut = accelerator
+        .parse()
+        .map_err(|_| format!("{accelerator} is not a valid shortcut"))?;
+    if !shortcut
+        .mods
+        .intersects(Modifiers::CONTROL | Modifiers::ALT | Modifiers::SUPER)
+    {
+        return Err(format!(
+            "{accelerator} needs Ctrl, Alt or Cmd so it does not block normal typing"
+        ));
+    }
+    Ok(shortcut)
+}
 
-    app.global_shortcut().register(toggle)?;
+#[cfg(desktop)]
+fn shortcut_manager(app: &AppHandle) -> Result<&GlobalShortcut<tauri::Wry>, String> {
+    app.try_state::<GlobalShortcut<tauri::Wry>>()
+        .map(|state| state.inner())
+        .ok_or_else(|| "Global shortcuts are unavailable".to_string())
+}
+
+#[cfg(desktop)]
+fn register_toggle(app: &AppHandle, shortcut: Shortcut) -> Result<(), String> {
+    shortcut_manager(app)?
+        .on_shortcut(shortcut, |app, _, event| {
+            // Fires on press and release; acting on both would toggle twice.
+            if event.state() == ShortcutState::Pressed {
+                let _ = app.emit("shortcut_toggle_recording", ());
+            }
+        })
+        .map_err(|e| e.to_string())
+}
+
+/// `previous` is restored on failure so a refused choice does not leave the
+/// app without a record toggle.
+#[cfg(desktop)]
+pub fn apply_shortcut(app: &AppHandle, previous: &str, next: &str) -> Result<(), String> {
+    let next_key = parse_shortcut(next)?;
+    let manager = shortcut_manager(app)?;
+    if manager.is_registered(next_key) {
+        return Ok(());
+    }
+
+    let previous_key = parse_shortcut(previous).ok();
+    if let Some(key) = previous_key {
+        let _ = manager.unregister(key);
+    }
+
+    if let Err(e) = register_toggle(app, next_key) {
+        if let Some(key) = previous_key {
+            let _ = register_toggle(app, key);
+        }
+        return Err(format!(
+            "{} could not be registered. Another app or the system may already use it ({e})",
+            next.trim()
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(desktop))]
+pub fn apply_shortcut(_app: &AppHandle, _previous: &str, _next: &str) -> Result<(), String> {
     Ok(())
 }
 
@@ -147,6 +213,8 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let settings = settings::load_settings(app.handle());
+            #[cfg(desktop)]
+            let shortcut = settings.shortcut.clone();
 
             // tauri.conf.json only scopes the default videos folder, so a save
             // folder pointed anywhere else has to be granted at runtime.
@@ -166,7 +234,7 @@ pub fn run() {
             // A shortcut already claimed by another app is not fatal; the app
             // stays usable through the UI.
             #[cfg(desktop)]
-            if let Err(e) = register_shortcuts(app.handle()) {
+            if let Err(e) = register_shortcuts(app.handle(), &shortcut) {
                 eprintln!("could not register global shortcut: {e}");
             }
 
@@ -240,5 +308,38 @@ mod tests {
         cell.store(EncoderStatus::Ready as u8, Ordering::SeqCst);
         assert!(!begin_encoder_retry(&cell));
         assert_eq!(EncoderStatus::load(&cell), EncoderStatus::Ready);
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn the_default_shortcut_parses() {
+        assert!(parse_shortcut(&settings::default_shortcut()).is_ok());
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn shortcuts_parse_case_insensitively() {
+        assert_eq!(
+            parse_shortcut("ctrl+shift+r").unwrap(),
+            parse_shortcut("Ctrl+Shift+R").unwrap()
+        );
+        assert!(parse_shortcut("Alt+F9").is_ok());
+        assert!(parse_shortcut("Cmd+Alt+5").is_ok());
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn shortcuts_without_a_real_modifier_are_refused() {
+        for accelerator in ["", "  ", "R", "Shift+R", "F9"] {
+            assert!(parse_shortcut(accelerator).is_err(), "{accelerator:?}");
+        }
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn malformed_shortcuts_are_refused() {
+        for accelerator in ["Ctrl+Shift+Nope", "Ctrl+R+Shift", "Ctrl++R", "Ctrl+Shift"] {
+            assert!(parse_shortcut(accelerator).is_err(), "{accelerator:?}");
+        }
     }
 }

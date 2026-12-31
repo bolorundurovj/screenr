@@ -135,18 +135,12 @@
         } }
 
         <div class="mt-auto flex flex-wrap items-center justify-center gap-1.5 text-[11.5px] text-muted-2">
+            @for (key of shortcutKeys(); track $index) {
             <kbd
                 class="rounded-[5px] border border-border-2 bg-surface-2 px-1.5 py-0.5 font-mono text-[10px] not-italic text-ink-3"
-                >Ctrl</kbd
+                >{{ key }}</kbd
             >
-            <kbd
-                class="rounded-[5px] border border-border-2 bg-surface-2 px-1.5 py-0.5 font-mono text-[10px] not-italic text-ink-3"
-                >Shift</kbd
-            >
-            <kbd
-                class="rounded-[5px] border border-border-2 bg-surface-2 px-1.5 py-0.5 font-mono text-[10px] not-italic text-ink-3"
-                >R</kbd
-            >
+            }
             <span>to start or stop, from any app</span>
         </div>
     </div>

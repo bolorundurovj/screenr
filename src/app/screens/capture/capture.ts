@@ -8,6 +8,7 @@ import {ToastService} from '../../core/toast.service';
 import {Icon} from '../../shared/icon/icon';
 import {ToggleSwitch} from '../../shared/toggle-switch/toggle-switch';
 import {Settings, VideoSource} from '../../core/models';
+import {shortcutKeys} from '../../core/shortcut';
 
 type PickerKind = 'display' | 'window';
 
@@ -50,6 +51,8 @@ export class Capture implements OnInit {
     });
 
     readonly canRecord = this.recording.encoderReady;
+
+    readonly shortcutKeys = computed(() => shortcutKeys(this.settings()?.shortcut));
 
     readonly systemAudioSupported = this.settingsService.systemAudioSupported;
 

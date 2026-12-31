@@ -86,6 +86,39 @@
                             name="countdown"
                         />
                     </div>
+
+                    <div class="flex items-center justify-between gap-4 border-t border-border-soft py-3.5">
+                        <span class="flex flex-col gap-0.5">
+                            <span class="text-[13.5px] font-semibold">Record shortcut</span>
+                            <span
+                                [class]="shortcutError() ? 'text-[12px] text-danger-text' : 'text-[12px] text-muted-2'"
+                            >
+                                {{ shortcutError() || (recordingShortcut() ? 'Press the new combination, Esc to cancel'
+                                : 'Starts or stops recording from any app') }}
+                            </span>
+                        </span>
+                        <button
+                            type="button"
+                            aria-label="Record shortcut"
+                            [attr.aria-pressed]="recordingShortcut()"
+                            (click)="startShortcutRecording()"
+                            (keydown)="onShortcutKeydown($event)"
+                            (blur)="stopShortcutRecording()"
+                            class="flex h-9 min-w-[132px] flex-none items-center justify-center gap-1 rounded-[9px] border px-3 text-[12px] font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                            [class]="recordingShortcut()
+                              ? 'border-accent bg-accent-soft text-ink'
+                              : 'border-border bg-surface text-ink hover:bg-hover'"
+                        >
+                            @if (recordingShortcut()) {
+                            <span>Press keys…</span>
+                            } @else { @for (key of shortcutKeys(s.shortcut); track $index) {
+                            <kbd
+                                class="rounded-[5px] border border-border-2 bg-surface-2 px-1.5 py-0.5 font-mono text-[10.5px] not-italic text-ink-3"
+                                >{{ key }}</kbd
+                            >
+                            } }
+                        </button>
+                    </div>
                 </div>
             </section>
             } @case ('audio') {

@@ -32,6 +32,7 @@ export interface Settings {
     aiEndpoint: string;
     aiModel: string;
     aiLanguage: string;
+    shortcut: string;
 }
 
 export interface Take {

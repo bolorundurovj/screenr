@@ -1,4 +1,4 @@
-import {Component, inject, OnInit, signal} from '@angular/core';
+import {Component, inject, OnDestroy, OnInit, signal} from '@angular/core';
 import {FormsModule} from '@angular/forms';
 import {Router} from '@angular/router';
 import {open} from '@tauri-apps/plugin-dialog';
@@ -10,6 +10,7 @@ import {WindowFrame} from '../../shared/window-frame/window-frame';
 import {ToggleSwitch} from '../../shared/toggle-switch/toggle-switch';
 import {ChipButton} from '../../shared/chip-button/chip-button';
 import {Settings, Theme, VideoFormat} from '../../core/models';
+import {captureShortcut, shortcutKeys, shortcutRecorderActive} from '../../core/shortcut';
 
 type TabId = 'capture' | 'audio' | 'drawing' | 'ai' | 'output' | 'appearance' | 'about';
 
@@ -18,7 +19,7 @@ type TabId = 'capture' | 'audio' | 'drawing' | 'ai' | 'output' | 'appearance' | 
     imports: [FormsModule, WindowFrame, ToggleSwitch, ChipButton],
     templateUrl: './settings.html',
 })
-export class SettingsComponent implements OnInit {
+export class SettingsComponent implements OnInit, OnDestroy {
     private settingsService = inject(SettingsService);
     private toast = inject(ToastService);
     readonly router = inject(Router);
@@ -99,8 +100,54 @@ export class SettingsComponent implements OnInit {
             .catch(() => this.version.set('unknown'));
     }
 
+    ngOnDestroy(): void {
+        this.recordingShortcut.set(false);
+    }
+
     update<K extends keyof Settings>(key: K, value: Settings[K]): void {
         this.draft.update((draft) => (draft ? {...draft, [key]: value} : draft));
+    }
+
+    readonly shortcutKeys = shortcutKeys;
+    readonly recordingShortcut = shortcutRecorderActive;
+    readonly shortcutError = signal<string | null>(null);
+
+    startShortcutRecording(): void {
+        this.shortcutError.set(null);
+        this.recordingShortcut.set(true);
+    }
+
+    stopShortcutRecording(): void {
+        this.recordingShortcut.set(false);
+    }
+
+    onShortcutKeydown(event: KeyboardEvent): void {
+        if (!this.recordingShortcut()) {
+            return;
+        }
+        // Tab still moves focus so the recorder cannot trap keyboard users.
+        if (event.code === 'Tab' && !event.ctrlKey && !event.altKey && !event.metaKey) {
+            this.recordingShortcut.set(false);
+            return;
+        }
+        event.preventDefault();
+        event.stopPropagation();
+
+        const result = captureShortcut(event);
+        switch (result.kind) {
+            case 'pending':
+                return;
+            case 'cancel':
+                this.recordingShortcut.set(false);
+                return;
+            case 'invalid':
+                this.shortcutError.set(result.reason);
+                return;
+            case 'done':
+                this.shortcutError.set(null);
+                this.update('shortcut', result.shortcut);
+                this.recordingShortcut.set(false);
+        }
     }
 
     selectEngine(engine: (typeof this.engines)[number]): void {

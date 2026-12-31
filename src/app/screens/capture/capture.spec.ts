@@ -219,4 +219,39 @@ describe('Capture', () => {
             expect(capture.picker()).toBeNull();
         });
     });
+    describe('shortcut hint', () => {
+        it('shows the configured shortcut', () => {
+            const built = createCapture({shortcut: 'Ctrl+Alt+K'});
+            expect(built.capture.shortcutKeys()).toEqual(['Ctrl', 'Alt', 'K']);
+        });
+
+        it('falls back to a default before settings load', () => {
+            expect(capture.shortcutKeys().at(-1)).toBe('R');
+        });
+    });
+
+    describe('audio sources', () => {
+        it('describes a take with no audio as video only', () => {
+            const {capture} = createCapture({mic: false, systemAudio: false});
+            expect(capture.silent()).toBe(true);
+            expect(capture.audioCaption()).toBe('Video only. No audio is recorded.');
+        });
+
+        it('counts system sound alone as audio', () => {
+            const {capture} = createCapture({mic: false, systemAudio: true});
+            expect(capture.silent()).toBe(false);
+            expect(capture.audioCaption()).toBe('Recording system sound as a separate track.');
+        });
+
+        it('mentions the mixed track when both sources are on', () => {
+            const {capture} = createCapture({mic: true, systemAudio: true});
+            expect(capture.audioCaption()).toContain('plus a mixed track');
+        });
+
+        it('ignores a saved system sound preference where it is unsupported', () => {
+            const {capture} = createCapture({mic: false, systemAudio: true}, false);
+            expect(capture.systemAudioOn()).toBe(false);
+            expect(capture.silent()).toBe(true);
+        });
+    });
 });

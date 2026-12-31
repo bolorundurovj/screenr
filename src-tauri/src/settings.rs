@@ -25,6 +25,15 @@ pub struct Settings {
     pub ai_endpoint: String,
     pub ai_model: String,
     pub ai_language: String,
+    pub shortcut: String,
+}
+
+pub fn default_shortcut() -> String {
+    if cfg!(target_os = "macos") {
+        "Cmd+Shift+R".to_string()
+    } else {
+        "Ctrl+Shift+R".to_string()
+    }
 }
 
 impl Default for Settings {
@@ -47,6 +56,7 @@ impl Default for Settings {
             ai_endpoint: "http://localhost:11434".to_string(),
             ai_model: "whisper".to_string(),
             ai_language: "en".to_string(),
+            shortcut: default_shortcut(),
         }
     }
 }
@@ -145,8 +155,15 @@ pub fn save_settings(
         settings.save_folder = state.settings()?.save_folder;
     }
 
+    // Swapped before writing so a shortcut the OS refuses is never persisted.
+    let previous_shortcut = state.settings()?.shortcut;
+    crate::apply_shortcut(&app, &previous_shortcut, &settings.shortcut)?;
+
     let json = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
-    fs::write(get_settings_path(&app), json).map_err(|e| e.to_string())?;
+    if let Err(e) = fs::write(get_settings_path(&app), json) {
+        let _ = crate::apply_shortcut(&app, &settings.shortcut, &previous_shortcut);
+        return Err(e.to_string());
+    }
 
     // A newly chosen folder needs asset access too, or Review cannot play it.
     allow_asset_access(&app, &settings.save_folder);
@@ -247,5 +264,21 @@ mod tests {
         let parsed: Settings = serde_json::from_str(r#"{"fps":30,"somethingNew":true}"#).unwrap();
         assert_eq!(parsed.fps, 30);
         assert_eq!(parsed.format, Settings::default().format);
+    }
+
+    #[test]
+    fn settings_without_a_shortcut_get_the_platform_default() {
+        let parsed: Settings = serde_json::from_str(r#"{"fps":30}"#).unwrap();
+        assert_eq!(parsed.shortcut, default_shortcut());
+
+        let expected = if cfg!(target_os = "macos") {
+            "Cmd+Shift+R"
+        } else {
+            "Ctrl+Shift+R"
+        };
+        assert_eq!(default_shortcut(), expected);
+        assert!(serde_json::to_string(&Settings::default())
+            .unwrap()
+            .contains("\"shortcut\""));
     }
 }

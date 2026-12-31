@@ -5,6 +5,7 @@ import {describeError, EncoderStatus, fellShortOfTarget, RecordingService} from 
 import {TauriService} from './tauri.service';
 import {ToastService} from './toast.service';
 import {RecordingState, VideoSource} from './models';
+import {shortcutRecorderActive} from './shortcut';
 
 describe('fellShortOfTarget', () => {
     it('flags a take well under its target rate', () => {
@@ -207,6 +208,20 @@ describe('RecordingService', () => {
 
             expect(invoke).not.toHaveBeenCalledWith('start_recording', expect.anything());
             expect(toast.active()?.type).toBe('error');
+        });
+
+        it('is ignored while Settings is recording a new shortcut', async () => {
+            const {invoke, emit} = createService();
+            await settle();
+            shortcutRecorderActive.set(true);
+            try {
+                emit('shortcut_toggle_recording');
+                await settle();
+            } finally {
+                shortcutRecorderActive.set(false);
+            }
+
+            expect(invoke).not.toHaveBeenCalledWith('get_displays');
         });
 
         it('is ignored until the encoder is ready', async () => {

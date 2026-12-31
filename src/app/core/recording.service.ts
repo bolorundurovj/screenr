@@ -4,6 +4,7 @@ import {getCurrentWindow} from '@tauri-apps/api/window';
 import {TauriService} from './tauri.service';
 import {ToastService} from './toast.service';
 import {IDLE_RECORDING_STATE, RecordingFinished, RecordingState, VideoSource} from './models';
+import {shortcutRecorderActive} from './shortcut';
 
 export type EncoderStatus = 'downloading' | 'ready' | 'failed';
 
@@ -70,7 +71,11 @@ export class RecordingService {
         });
 
         if (this.isMainWindow) {
-            this.tauri.listen('shortcut_toggle_recording', () => this.toggle());
+            this.tauri.listen('shortcut_toggle_recording', () => {
+                if (!shortcutRecorderActive()) {
+                    void this.toggle();
+                }
+            });
         }
     }
 
