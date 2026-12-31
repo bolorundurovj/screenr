@@ -1,10 +1,27 @@
 import {TestBed} from '@angular/core/testing';
 import {Router} from '@angular/router';
 import {describe, expect, it, vi} from 'vitest';
-import {describeError, EncoderStatus, RecordingService} from './recording.service';
+import {describeError, EncoderStatus, fellShortOfTarget, RecordingService} from './recording.service';
 import {TauriService} from './tauri.service';
 import {ToastService} from './toast.service';
 import {RecordingState, VideoSource} from './models';
+
+describe('fellShortOfTarget', () => {
+    it('flags a take well under its target rate', () => {
+        expect(fellShortOfTarget(70, 120)).toBe(true);
+    });
+
+    it('accepts a take within 80% of the target', () => {
+        expect(fellShortOfTarget(96, 120)).toBe(false);
+        expect(fellShortOfTarget(29.4, 30)).toBe(false);
+    });
+
+    it('ignores a missing or nonsense measurement', () => {
+        expect(fellShortOfTarget(undefined, 30)).toBe(false);
+        expect(fellShortOfTarget(0, 30)).toBe(false);
+        expect(fellShortOfTarget(10, 0)).toBe(false);
+    });
+});
 
 describe('describeError', () => {
     it('passes through a Tauri command rejection', () => {
@@ -282,6 +299,32 @@ describe('RecordingService', () => {
             expect(service.active()).toBe(false);
             expect(service.countdown()).toBeNull();
             expect(toast.active()).toEqual({message: 'Could not start the encoder', type: 'error'});
+        });
+
+        it('warns when a take fell well short of its frame rate', async () => {
+            const {emit} = createService();
+            const toast = TestBed.inject(ToastService);
+
+            emit('recording_finished', {path: 'take.mp4', durationSecs: 10, achievedFps: 52, targetFps: 120});
+            await settle();
+
+            expect(toast.active()?.type).toBe('error');
+            expect(toast.active()?.message).toContain('52 fps of the 120 fps target');
+        });
+
+        it('stays quiet when a take kept up with its frame rate', async () => {
+            const {emit} = createService();
+            const toast = TestBed.inject(ToastService);
+
+            emit('recording_finished', {
+                path: 'take.mp4',
+                durationSecs: 10,
+                achievedFps: 59.6,
+                targetFps: 60,
+            });
+            await settle();
+
+            expect(toast.active()).toBeNull();
         });
     });
 });

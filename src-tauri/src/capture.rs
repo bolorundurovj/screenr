@@ -29,6 +29,8 @@ pub struct RecordingStatePayload {
 pub struct RecordingFinishedPayload {
     pub path: String,
     pub duration_secs: u64,
+    pub achieved_fps: f64,
+    pub target_fps: u32,
 }
 
 #[derive(Serialize)]
@@ -150,7 +152,8 @@ pub async fn get_windows() -> Result<Vec<VideoSource>, String> {
 /// a 3840x2160 display that is 71ms a frame against 31ms, so polling alone caps
 /// the recording near 14fps and makes motion visibly jump.
 ///
-/// Windows have no streaming API in xcap, so they still poll.
+/// xcap cannot stream windows, hence Windows Graphics Capture on Windows and
+/// polling elsewhere or when a session is refused.
 enum CaptureTarget {
     Display {
         recorder: VideoRecorder,
@@ -168,9 +171,42 @@ enum CaptureTarget {
         window: Window,
         latest: Option<RgbaImage>,
     },
+    #[cfg(target_os = "windows")]
+    StreamedWindow {
+        stream: crate::window_capture::WindowStream,
+        window: Window,
+        latest: Option<RgbaImage>,
+    },
 }
 
 impl CaptureTarget {
+    /// Kept apart from `resolve` so sizing a source never starts a window
+    /// capture session.
+    fn resolve_for_capture(source_id: &str) -> Option<Self> {
+        #[cfg(target_os = "windows")]
+        if let Some(id) = source_id
+            .strip_prefix("window:")
+            .and_then(|raw| raw.parse::<u32>().ok())
+        {
+            let window = find_window(id)?;
+            return Some(match crate::window_capture::WindowStream::start(id) {
+                Ok(stream) => CaptureTarget::StreamedWindow {
+                    stream,
+                    window,
+                    latest: None,
+                },
+                Err(e) => {
+                    eprintln!("no capture session for window {id}, polling instead: {e}");
+                    CaptureTarget::Window {
+                        window,
+                        latest: None,
+                    }
+                }
+            });
+        }
+        Self::resolve(source_id)
+    }
+
     fn resolve(source_id: &str) -> Option<Self> {
         let (kind, raw_id) = source_id.split_once(':')?;
         let id = raw_id.parse::<u32>().ok()?;
@@ -210,14 +246,10 @@ impl CaptureTarget {
                     }
                 }
             }
-            "window" => Window::all()
-                .ok()?
-                .into_iter()
-                .find(|w| w.id().unwrap_or(0) == id)
-                .map(|window| CaptureTarget::Window {
-                    window,
-                    latest: None,
-                }),
+            "window" => find_window(id).map(|window| CaptureTarget::Window {
+                window,
+                latest: None,
+            }),
             _ => None,
         }
     }
@@ -227,6 +259,11 @@ impl CaptureTarget {
             CaptureTarget::Display { size, .. } => *size,
             CaptureTarget::PolledDisplay { size, .. } => *size,
             CaptureTarget::Window { window, .. } => (
+                window.width().unwrap_or(1920),
+                window.height().unwrap_or(1080),
+            ),
+            #[cfg(target_os = "windows")]
+            CaptureTarget::StreamedWindow { window, .. } => (
                 window.width().unwrap_or(1920),
                 window.height().unwrap_or(1080),
             ),
@@ -270,6 +307,14 @@ impl CaptureTarget {
                 }
                 Err(_) => false,
             },
+            #[cfg(target_os = "windows")]
+            CaptureTarget::StreamedWindow { stream, latest, .. } => match stream.try_next() {
+                Some(image) => {
+                    *latest = Some(image);
+                    true
+                }
+                None => false,
+            },
         }
     }
 
@@ -279,8 +324,17 @@ impl CaptureTarget {
             CaptureTarget::Display { latest, .. }
             | CaptureTarget::PolledDisplay { latest, .. }
             | CaptureTarget::Window { latest, .. } => latest.as_ref(),
+            #[cfg(target_os = "windows")]
+            CaptureTarget::StreamedWindow { latest, .. } => latest.as_ref(),
         }
     }
+}
+
+fn find_window(id: u32) -> Option<Window> {
+    Window::all()
+        .ok()?
+        .into_iter()
+        .find(|w| w.id().unwrap_or(0) == id)
 }
 
 impl Drop for CaptureTarget {
@@ -343,6 +397,162 @@ fn fit_within(size: (u32, u32), cell: (u32, u32)) -> (u32, u32) {
         ((width as f64 * scale).round() as u32).clamp(1, cell.0),
         ((height as f64 * scale).round() as u32).clamp(1, cell.1),
     )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Rect {
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Placement {
+    canvas: (u32, u32),
+    rects: Vec<Rect>,
+}
+
+impl Placement {
+    fn grid(sizes: &[(u32, u32)]) -> Self {
+        let layout = Layout::plan(sizes);
+        let count = sizes.len() as u32;
+        let rects = (0..count)
+            .map(|index| {
+                let (x, y) = layout.cell_origin(index);
+                Rect {
+                    x,
+                    y,
+                    width: layout.cell_width,
+                    height: layout.cell_height,
+                }
+            })
+            .collect();
+        Placement {
+            canvas: layout.canvas_size(count),
+            rects,
+        }
+    }
+
+    fn desktop(bounds: &[(i32, i32, u32, u32)], scale: f64) -> Self {
+        let min_x = bounds.iter().map(|b| b.0 as i64).min().unwrap_or(0);
+        let min_y = bounds.iter().map(|b| b.1 as i64).min().unwrap_or(0);
+        let max_x = bounds
+            .iter()
+            .map(|b| b.0 as i64 + b.2 as i64)
+            .max()
+            .unwrap_or(0);
+        let max_y = bounds
+            .iter()
+            .map(|b| b.1 as i64 + b.3 as i64)
+            .max()
+            .unwrap_or(0);
+        let to_pixels = |v: i64| (v.max(0) as f64 * scale).round() as u32;
+
+        let rects = bounds
+            .iter()
+            .map(|&(x, y, width, height)| {
+                let (x, y) = (x as i64 - min_x, y as i64 - min_y);
+                let (left, top) = (to_pixels(x), to_pixels(y));
+                Rect {
+                    x: left,
+                    y: top,
+                    width: to_pixels(x + width as i64).saturating_sub(left).max(1),
+                    height: to_pixels(y + height as i64).saturating_sub(top).max(1),
+                }
+            })
+            .collect();
+
+        Placement {
+            canvas: (
+                to_pixels(max_x - min_x).max(1),
+                to_pixels(max_y - min_y).max(1),
+            ),
+            rects,
+        }
+    }
+
+    /// Edges are scaled rather than widths, so neighbouring rects never leave a
+    /// gap.
+    fn scaled_to(&self, size: (u32, u32)) -> Self {
+        if size == self.canvas {
+            return self.clone();
+        }
+        let sx = size.0 as f64 / self.canvas.0.max(1) as f64;
+        let sy = size.1 as f64 / self.canvas.1.max(1) as f64;
+        let scale = |v: u32, s: f64, limit: u32| ((v as f64 * s).round() as u32).min(limit);
+
+        let rects = self
+            .rects
+            .iter()
+            .map(|r| {
+                let (left, top) = (scale(r.x, sx, size.0), scale(r.y, sy, size.1));
+                Rect {
+                    x: left,
+                    y: top,
+                    width: scale(r.x + r.width, sx, size.0).saturating_sub(left).max(1),
+                    height: scale(r.y + r.height, sy, size.1).saturating_sub(top).max(1),
+                }
+            })
+            .collect();
+
+        Placement {
+            canvas: size,
+            rects,
+        }
+    }
+}
+
+fn is_whole_desktop(source_ids: &[String], monitor_ids: &[u32]) -> bool {
+    if source_ids.len() < 2 || source_ids.len() != monitor_ids.len() {
+        return false;
+    }
+    let mut selected: Vec<u32> = Vec::with_capacity(source_ids.len());
+    for id in source_ids {
+        match id
+            .strip_prefix("monitor:")
+            .and_then(|raw| raw.parse::<u32>().ok())
+        {
+            Some(id) => selected.push(id),
+            None => return false,
+        }
+    }
+    let mut connected = monitor_ids.to_vec();
+    selected.sort_unstable();
+    connected.sort_unstable();
+    selected == connected
+}
+
+/// Windows reports physical pixels already. macOS and Linux report logical
+/// units, so the largest scale factor keeps HiDPI displays sharp.
+fn desktop_placement(source_ids: &[String]) -> Option<Placement> {
+    let monitors = Monitor::all().ok()?;
+    let ids: Vec<u32> = monitors.iter().map(|m| m.id().unwrap_or(0)).collect();
+    if !is_whole_desktop(source_ids, &ids) {
+        return None;
+    }
+
+    let mut bounds = Vec::with_capacity(source_ids.len());
+    for source in source_ids {
+        let id = source.strip_prefix("monitor:")?.parse::<u32>().ok()?;
+        let monitor = monitors.iter().find(|m| m.id().unwrap_or(0) == id)?;
+        bounds.push((
+            monitor.x().ok()?,
+            monitor.y().ok()?,
+            monitor.width().ok()?,
+            monitor.height().ok()?,
+        ));
+    }
+
+    let scale = if cfg!(target_os = "windows") {
+        1.0
+    } else {
+        monitors
+            .iter()
+            .filter_map(|m| m.scale_factor().ok())
+            .fold(1.0_f32, f32::max) as f64
+    };
+    Some(Placement::desktop(&bounds, scale))
 }
 
 /// Timestamp scale that turns `frames` at `nominal_fps` into `real_secs`.
@@ -511,6 +721,10 @@ fn abort_take(
     );
 }
 
+/// Longest edge a take may have. Hardware H.264 decoders commonly stop at
+/// 4096, so a wider desktop is downscaled to keep the file playable.
+const MAX_OUTPUT_EDGE: u32 = 4096;
+
 /// Target frame size for a resolution preference, preserving aspect ratio.
 /// FFmpeg's H.264 encoder requires even dimensions.
 fn target_size(source: (u32, u32), resolution: &str) -> (u32, u32) {
@@ -521,11 +735,22 @@ fn target_size(source: (u32, u32), resolution: &str) -> (u32, u32) {
         _ => height,
     };
 
-    let (mut width, mut height) = if target_height >= height || height == 0 {
+    let (width, height) = if target_height >= height || height == 0 {
         (width, height)
     } else {
         let scaled = (width as f64 * target_height as f64 / height as f64).round() as u32;
         (scaled, target_height)
+    };
+
+    let long_edge = width.max(height);
+    let (mut width, mut height) = if long_edge > MAX_OUTPUT_EDGE {
+        let scale = MAX_OUTPUT_EDGE as f64 / long_edge as f64;
+        (
+            ((width as f64 * scale).round() as u32).min(MAX_OUTPUT_EDGE),
+            ((height as f64 * scale).round() as u32).min(MAX_OUTPUT_EDGE),
+        )
+    } else {
+        (width, height)
     };
 
     if width % 2 != 0 {
@@ -558,7 +783,7 @@ pub fn start_recording(
     // Resolve here so a bad id fails the command rather than dying silently
     // inside the capture thread. xcap's handles are !Send, so only dimensions
     // cross the boundary and the thread resolves its own, once, not per frame.
-    let (layout, width, height) = {
+    let (placement, width, height) = {
         let sizes = source_ids
             .iter()
             .map(|id| {
@@ -568,10 +793,13 @@ pub fn start_recording(
             })
             .collect::<Result<Vec<_>, _>>()?;
 
-        let layout = Layout::plan(&sizes);
-        let canvas = layout.canvas_size(sizes.len() as u32);
-        let (width, height) = target_size(canvas, &settings.resolution);
-        (layout, width, height)
+        // Every display at once mirrors the desktop; a hand-picked subset has
+        // no meaningful arrangement, so it tiles.
+        let placement = desktop_placement(&source_ids)
+            .filter(|p| p.rects.len() == sizes.len())
+            .unwrap_or_else(|| Placement::grid(&sizes));
+        let (width, height) = target_size(placement.canvas, &settings.resolution);
+        (placement.scaled_to((width, height)), width, height)
     };
 
     let path = crate::settings::next_take_path(&settings)?;
@@ -596,10 +824,16 @@ pub fn start_recording(
     let output_path = path.clone();
 
     std::thread::spawn(move || {
-        let mut targets: Vec<CaptureTarget> = source_ids
-            .iter()
-            .filter_map(|id| CaptureTarget::resolve(id))
-            .collect();
+        // Each target keeps its own rect, so one vanishing source does not
+        // shift the rest into the wrong place.
+        let mut targets: Vec<CaptureTarget> = Vec::with_capacity(source_ids.len());
+        let mut rects: Vec<Rect> = Vec::with_capacity(source_ids.len());
+        for (id, rect) in source_ids.iter().zip(&placement.rects) {
+            if let Some(target) = CaptureTarget::resolve_for_capture(id) {
+                targets.push(target);
+                rects.push(*rect);
+            }
+        }
         if targets.is_empty() {
             abort_take(
                 &app,
@@ -691,16 +925,15 @@ pub fn start_recording(
         let mut frames_written: u64 = 0;
         let mut consecutive_failures = 0;
 
-        let (canvas_width, canvas_height) = layout.canvas_size(targets.len() as u32);
-        let mut canvas = RgbaImage::new(canvas_width, canvas_height);
-        // Only populated when the composite needs downscaling to the target.
-        let mut scaled_canvas: Option<RgbaImage> = None;
+        // Rects are already in output pixels, so sources are scaled once into
+        // place rather than composited at native size and resized again.
+        let mut canvas = RgbaImage::new(width, height);
 
-        // One source at its native size is already the output frame, so the
-        // capture goes straight to the pipe. Compositing it would resize it to
-        // its own dimensions and copy it into an identically sized canvas: two
-        // full passes over 33MB a frame at 4K, for no change.
-        let passthrough = targets.len() == 1 && canvas_width == width && canvas_height == height;
+        // One source at the output size is already the output frame, so the
+        // capture goes straight to the pipe. Compositing it would copy it into
+        // an identically sized canvas: a full pass over 33MB a frame at 4K, for
+        // no change.
+        let passthrough = targets.len() == 1;
         let mut advanced_sources: Vec<usize> = Vec::with_capacity(targets.len());
 
         let started_at = std::time::Instant::now();
@@ -767,13 +1000,13 @@ pub fn start_recording(
                         continue;
                     };
 
-                    let cell = (layout.cell_width, layout.cell_height);
+                    let rect = rects[index];
+                    let cell = (rect.width, rect.height);
                     let (fit_width, fit_height) = fit_within((frame.width(), frame.height()), cell);
 
-                    // Centre within the cell so mismatched aspect ratios letterbox.
-                    let (origin_x, origin_y) = layout.cell_origin(index as u32);
-                    let x = (origin_x + (cell.0 - fit_width) / 2) as i64;
-                    let y = (origin_y + (cell.1 - fit_height) / 2) as i64;
+                    // Centre within the rect so mismatched aspect ratios letterbox.
+                    let x = (rect.x + (cell.0 - fit_width) / 2) as i64;
+                    let y = (rect.y + (cell.1 - fit_height) / 2) as i64;
 
                     if (fit_width, fit_height) == (frame.width(), frame.height()) {
                         image::imageops::replace(&mut canvas, frame, x, y);
@@ -809,15 +1042,8 @@ pub fn start_recording(
                     Some(frame) => frame,
                     None => continue,
                 }
-            } else if canvas.width() == width && canvas.height() == height {
-                &canvas
             } else {
-                scaled_canvas.insert(image::imageops::resize(
-                    &canvas,
-                    width,
-                    height,
-                    image::imageops::FilterType::Nearest,
-                ))
+                &canvas
             };
 
             if stdin.write_all(output.as_raw()).is_err() {
@@ -884,6 +1110,8 @@ pub fn start_recording(
             RecordingFinishedPayload {
                 path: output_path,
                 duration_secs,
+                achieved_fps: (achieved * 10.0).round() / 10.0,
+                target_fps: fps,
             },
         );
         let _ = app.emit(
@@ -1013,6 +1241,94 @@ mod tests {
         assert_eq!((w, h), (1920, 1080));
         assert_eq!(w % 2, 0);
         assert_eq!(h % 2, 0);
+    }
+
+    #[test]
+    fn output_is_clamped_to_4096_on_the_long_edge() {
+        assert_eq!(target_size((7680, 2160), "source"), (4096, 1152));
+        assert_eq!(target_size((2160, 7680), "source"), (1152, 4096));
+        assert_eq!(target_size((4096, 2160), "source"), (4096, 2160));
+    }
+
+    fn rect(x: u32, y: u32, width: u32, height: u32) -> Rect {
+        Rect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    #[test]
+    fn grid_placement_matches_the_layout_cells() {
+        let placement = Placement::grid(&[(100, 50); 3]);
+        assert_eq!(placement.canvas, (200, 100));
+        assert_eq!(
+            placement.rects,
+            vec![
+                rect(0, 0, 100, 50),
+                rect(100, 0, 100, 50),
+                rect(0, 50, 100, 50)
+            ]
+        );
+    }
+
+    #[test]
+    fn desktop_placement_uses_real_positions() {
+        let placement = Placement::desktop(&[(0, 0, 2560, 1440), (-1920, 360, 1920, 1080)], 1.0);
+        assert_eq!(placement.canvas, (4480, 1440));
+        assert_eq!(
+            placement.rects,
+            vec![rect(1920, 0, 2560, 1440), rect(0, 360, 1920, 1080)]
+        );
+    }
+
+    #[test]
+    fn desktop_placement_converts_logical_units_to_pixels() {
+        let placement = Placement::desktop(&[(0, 0, 1440, 900), (1440, 0, 1920, 1080)], 2.0);
+        assert_eq!(placement.canvas, (6720, 2160));
+        assert_eq!(placement.rects[1], rect(2880, 0, 3840, 2160));
+    }
+
+    #[test]
+    fn scaling_a_placement_leaves_no_gaps() {
+        let placement = Placement::desktop(&[(0, 0, 3840, 2160), (3840, 0, 3840, 2160)], 1.0);
+        let (width, height) = target_size(placement.canvas, "source");
+        let scaled = placement.scaled_to((width, height));
+        assert_eq!(scaled.canvas, (4096, 1152));
+        let (left, right) = (scaled.rects[0], scaled.rects[1]);
+        assert_eq!(left.x + left.width, right.x);
+        assert_eq!(right.x + right.width, 4096);
+        assert_eq!(left.height, 1152);
+    }
+
+    #[test]
+    fn scaling_to_the_same_size_is_a_no_op() {
+        let placement = Placement::grid(&[(100, 50); 2]);
+        assert_eq!(placement.scaled_to(placement.canvas), placement);
+    }
+
+    fn ids(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn every_display_selected_is_the_whole_desktop() {
+        assert!(is_whole_desktop(&ids(&["monitor:2", "monitor:1"]), &[1, 2]));
+    }
+
+    #[test]
+    fn a_subset_or_a_mix_is_not_the_whole_desktop() {
+        assert!(!is_whole_desktop(&ids(&["monitor:1"]), &[1]));
+        assert!(!is_whole_desktop(
+            &ids(&["monitor:1", "monitor:2"]),
+            &[1, 2, 3]
+        ));
+        assert!(!is_whole_desktop(&ids(&["monitor:1", "window:2"]), &[1, 2]));
+        assert!(!is_whole_desktop(
+            &ids(&["monitor:1", "monitor:1"]),
+            &[1, 2]
+        ));
     }
 
     #[test]

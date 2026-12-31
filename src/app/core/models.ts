@@ -63,6 +63,8 @@ export interface RecordingState {
 export interface RecordingFinished {
     path: string;
     durationSecs: number;
+    achievedFps: number;
+    targetFps: number;
 }
 
 export const IDLE_RECORDING_STATE: RecordingState = {

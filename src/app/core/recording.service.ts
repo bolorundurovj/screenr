@@ -155,6 +155,15 @@ export class RecordingService {
         await this.router.navigate(['/review'], {
             queryParams: {path: finished.path},
         });
+
+        if (fellShortOfTarget(finished.achievedFps, finished.targetFps)) {
+            this.toast.show(
+                `Captured ${Math.round(finished.achievedFps)} fps of the ${finished.targetFps} fps target. ` +
+                    'Try a lower frame rate or resolution.',
+                'error',
+                FPS_WARNING_DURATION_MS,
+            );
+        }
     }
 
     /**
@@ -183,6 +192,17 @@ export class RecordingService {
         this.state.set(IDLE_RECORDING_STATE);
         this.countdown.set(null);
     }
+}
+
+/** Below this share of the target, the take visibly stutters. */
+const FPS_WARNING_RATIO = 0.8;
+const FPS_WARNING_DURATION_MS = 6000;
+
+export function fellShortOfTarget(achievedFps: number | undefined, targetFps: number | undefined): boolean {
+    if (!achievedFps || !targetFps || achievedFps <= 0 || targetFps <= 0) {
+        return false;
+    }
+    return achievedFps < targetFps * FPS_WARNING_RATIO;
 }
 
 /** Tauri command rejections arrive as plain strings. */

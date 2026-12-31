@@ -40,6 +40,7 @@ tauri-plugin-global-shortcut = "2"
 # first take a monitor could not be opened again in the same session.
 xcap = { version = "0.9.8", features = ["wgc"] }
 windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }
+windows-capture = "1.5"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

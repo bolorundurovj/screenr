@@ -5,6 +5,8 @@ pub mod library;
 pub mod overlay;
 pub mod platform;
 pub mod settings;
+#[cfg(target_os = "windows")]
+pub mod window_capture;
 
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
