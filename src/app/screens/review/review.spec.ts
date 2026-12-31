@@ -373,3 +373,97 @@ describe('Review', () => {
         expect(router.navigate).toHaveBeenCalledWith(['/library']);
     });
 });
+
+describe('Review subtitles', () => {
+    type Handler = (event: {payload: unknown}) => void;
+
+    function setup(invokeImpl: (cmd: string) => unknown) {
+        const handlers = new Map<string, Handler>();
+        const invoke = vi.fn((cmd: string) => Promise.resolve(invokeImpl(cmd)));
+        const listen = vi.fn((event: string, handler: Handler) => {
+            handlers.set(event, handler);
+            return Promise.resolve(() => undefined);
+        });
+        TestBed.resetTestingModule();
+        TestBed.configureTestingModule({
+            providers: [
+                {provide: ActivatedRoute, useValue: routeWith('C:/takes/ScreenR-1.mp4')},
+                {provide: Router, useValue: {navigate: vi.fn()}},
+                {provide: TauriService, useValue: {invoke, listen}},
+            ],
+        });
+        const review = TestBed.runInInjectionContext(() => new Review());
+        return {review, invoke, handlers};
+    }
+
+    const flush = () => new Promise((resolve) => setTimeout(resolve));
+
+    beforeEach(() => {
+        URL.createObjectURL = vi.fn(() => 'blob:subs');
+        URL.revokeObjectURL = vi.fn();
+    });
+
+    it('loads existing subtitles as a WebVTT track', async () => {
+        const {review, invoke} = setup((cmd) => (cmd === 'read_subtitles' ? 'WEBVTT\n\n' : false));
+        review.ngOnInit();
+        await flush();
+
+        expect(invoke).toHaveBeenCalledWith('read_subtitles', {path: 'C:/takes/ScreenR-1.mp4'});
+        expect(review.subtitlesUrl()).toBe('blob:subs');
+    });
+
+    it('generates subtitles and shows them when done', async () => {
+        let hasSubs = false;
+        const {review, invoke} = setup((cmd) => {
+            if (cmd === 'transcribe_take') {
+                hasSubs = true;
+                return 'C:/takes/ScreenR-1.srt';
+            }
+            return cmd === 'read_subtitles' && hasSubs ? 'WEBVTT\n\n' : null;
+        });
+        review.ngOnInit();
+        await flush();
+        expect(review.subtitlesUrl()).toBe('');
+
+        await review.generateSubtitles();
+
+        expect(invoke).toHaveBeenCalledWith('transcribe_take', {path: 'C:/takes/ScreenR-1.mp4'});
+        expect(review.transcribing()).toBe(false);
+        expect(review.subtitlesUrl()).toBe('blob:subs');
+    });
+
+    it('reports a failed transcription', async () => {
+        const {review} = setup((cmd) => {
+            if (cmd === 'transcribe_take') {
+                throw 'Could not reach http://127.0.0.1:8080/inference';
+            }
+            return null;
+        });
+        review.ngOnInit();
+
+        await review.generateSubtitles().catch(() => undefined);
+
+        expect(review.transcribing()).toBe(false);
+        expect(review.transcriptionError()).toContain('Could not reach');
+    });
+
+    it('follows progress events for this take only', async () => {
+        const {review, handlers} = setup(() => null);
+        review.ngOnInit();
+
+        handlers.get('transcription_progress')?.({
+            payload: {path: 'C:/takes/other.mp4', stage: 'uploading', done: 0, total: 1},
+        });
+        expect(review.transcribing()).toBe(false);
+
+        handlers.get('transcription_progress')?.({
+            payload: {path: 'C:/takes/ScreenR-1.mp4', stage: 'uploading', done: 1, total: 3},
+        });
+        expect(review.transcribing()).toBe(true);
+        expect(review.progressLabel()).toBe('Transcribing part 2 of 3…');
+
+        handlers.get('transcription_failed')?.({payload: {path: 'C:/takes/ScreenR-1.mp4', error: 'boom'}});
+        expect(review.transcribing()).toBe(false);
+        expect(review.transcriptionError()).toBe('boom');
+    });
+});

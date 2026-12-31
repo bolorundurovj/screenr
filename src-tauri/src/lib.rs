@@ -6,6 +6,7 @@ pub mod library;
 pub mod overlay;
 pub mod platform;
 pub mod settings;
+pub mod transcribe;
 #[cfg(target_os = "windows")]
 pub mod window_capture;
 
@@ -267,6 +268,13 @@ pub fn run() {
             export::trim_video,
             export::convert_to_mp4,
             export::export_gif,
+            transcribe::transcribe_take,
+            transcribe::auto_transcribe,
+            transcribe::is_transcribing,
+            transcribe::read_subtitles,
+            transcribe::test_transcription,
+            transcribe::set_transcription_key,
+            transcribe::has_transcription_key,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -217,8 +217,8 @@
                 <header class="flex flex-col gap-1">
                     <h2 class="text-[18px] font-semibold tracking-tight">AI transcription</h2>
                     <p class="max-w-[50ch] text-[13px] leading-relaxed text-muted">
-                        Transcription is not implemented yet. Endpoint details are stored so they are ready when it
-                        lands.
+                        Generates .srt subtitles beside a take. Works with any engine that serves the OpenAI
+                        transcription API.
                     </p>
                 </header>
 
@@ -274,14 +274,62 @@
                     />
                 </label>
 
-                <div class="flex items-center gap-3 border-t border-border-soft pt-3.5">
+                <div class="flex flex-col gap-1.5">
+                    <span class="text-[11.5px] font-semibold text-ink-2">API key (optional)</span>
+                    <div class="flex gap-2">
+                        <input
+                            type="password"
+                            autocomplete="off"
+                            spellcheck="false"
+                            aria-label="API key"
+                            class="h-10 min-w-0 flex-1 rounded-[9px] border border-border bg-surface px-3 font-mono text-[12px] text-ink"
+                            [placeholder]="hasApiKey() ? 'Stored in the system keychain' : 'Not set'"
+                            [ngModel]="apiKeyDraft()"
+                            (ngModelChange)="apiKeyDraft.set($event)"
+                            name="apiKey"
+                        />
+                        <button
+                            type="button"
+                            (click)="saveApiKey()"
+                            [disabled]="!apiKeyDraft().trim()"
+                            class="h-10 flex-none rounded-[9px] border border-border bg-surface px-4 text-[13px] font-semibold text-ink transition-colors hover:bg-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
+                        >
+                            Save key
+                        </button>
+                        @if (hasApiKey()) {
+                        <button
+                            type="button"
+                            (click)="clearApiKey()"
+                            class="h-10 flex-none rounded-[9px] px-3 text-[13px] font-semibold text-muted transition-colors hover:bg-hover hover:text-danger-text focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                        >
+                            Remove
+                        </button>
+                        }
+                    </div>
+                    <p class="text-[11.5px] leading-relaxed text-muted-2">
+                        Kept in the system keychain, never in the settings file.
+                    </p>
+                </div>
+
+                <div class="flex flex-wrap items-center gap-3 border-t border-border-soft pt-3.5">
                     <button
                         type="button"
-                        (click)="notImplemented()"
-                        class="h-10 rounded-[10px] border border-border bg-surface px-4 text-[13px] font-semibold text-ink transition-colors hover:bg-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                        (click)="testConnection()"
+                        [disabled]="testing()"
+                        class="h-10 rounded-[10px] border border-border bg-surface px-4 text-[13px] font-semibold text-ink transition-colors hover:bg-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-progress disabled:opacity-60"
                     >
-                        Test connection
+                        {{ testing() ? 'Testing…' : 'Test connection' }}
                     </button>
+                    @if (testResult(); as result) {
+                    <p
+                        data-testid="test-result"
+                        role="status"
+                        class="min-w-0 flex-1 text-[12px] leading-relaxed"
+                        [class]="result.ok ? 'text-success' : 'text-danger-text'"
+                    >
+                        {{ result.message }}
+                    </p>
+                    }
                 </div>
             </section>
             } @case ('output') {
@@ -327,12 +375,13 @@
 
                 <div class="flex items-center justify-between gap-4 border-t border-border-soft py-3.5">
                     <span class="flex flex-col gap-0.5">
-                        <span class="text-[13.5px] font-semibold">Local AI subtitles</span>
-                        <span class="text-[12px] text-muted-2"> Generate an .srt after stop. Not implemented yet </span>
+                        <span class="text-[13.5px] font-semibold">AI subtitles</span>
+                        <span class="text-[12px] text-muted-2">
+                            Generate an .srt in the background after stop, using the AI settings
+                        </span>
                     </span>
                     <app-toggle-switch
-                        ariaLabel="Local AI subtitles"
-                        [disabled]="true"
+                        ariaLabel="AI subtitles"
                         [ngModel]="s.srtDefault"
                         (ngModelChange)="update('srtDefault', $event)"
                         name="srtDefault"

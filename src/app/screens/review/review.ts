@@ -1,4 +1,4 @@
-import {Component, computed, ElementRef, inject, OnInit, signal, viewChild} from '@angular/core';
+import {Component, computed, DestroyRef, ElementRef, inject, OnInit, signal, viewChild} from '@angular/core';
 import {ActivatedRoute, Router} from '@angular/router';
 import {convertFileSrc} from '@tauri-apps/api/core';
 import {TauriService} from '../../core/tauri.service';
@@ -8,6 +8,26 @@ import {WindowFrame} from '../../shared/window-frame/window-frame';
 import {Icon} from '../../shared/icon/icon';
 
 type ExportKind = 'mp4' | 'gif' | 'convert';
+
+export interface TranscriptionProgress {
+    path: string;
+    stage: 'extracting' | 'uploading' | 'writing';
+    done: number;
+    total: number;
+}
+
+export function describeProgress(progress: TranscriptionProgress | null): string {
+    switch (progress?.stage) {
+        case 'uploading':
+            return progress.total > 1
+                ? `Transcribing part ${progress.done + 1} of ${progress.total}…`
+                : 'Transcribing…';
+        case 'writing':
+            return 'Writing subtitles…';
+        default:
+            return 'Extracting audio…';
+    }
+}
 export type TrimMode = 'precise' | 'fast';
 
 const MIN_TRIM_SECONDS = 0.5;
@@ -59,6 +79,44 @@ export class Review implements OnInit {
 
     readonly bandLeft = computed(() => this.percentOf(this.trimStart()));
     readonly bandWidth = computed(() => this.percentOf(this.trimEnd()) - this.percentOf(this.trimStart()));
+
+    readonly subtitlesUrl = signal('');
+    readonly transcribing = signal(false);
+    readonly transcriptionProgress = signal<TranscriptionProgress | null>(null);
+    readonly transcriptionError = signal<string | null>(null);
+    readonly progressLabel = computed(() => describeProgress(this.transcriptionProgress()));
+
+    private readonly destroyRef = inject(DestroyRef);
+
+    constructor() {
+        // A job may have been started after the take was saved, so progress is
+        // followed by event rather than only through the command's reply.
+        const unlisten = [
+            this.tauri.listen<TranscriptionProgress>('transcription_progress', ({payload}) => {
+                if (payload.path === this.videoPath()) {
+                    this.transcribing.set(true);
+                    this.transcriptionProgress.set(payload);
+                }
+            }),
+            this.tauri.listen<{path: string}>('transcription_finished', ({payload}) => {
+                if (payload.path === this.videoPath()) {
+                    this.endTranscription(null);
+                    void this.loadSubtitles();
+                }
+            }),
+            this.tauri.listen<{path: string; error: string}>('transcription_failed', ({payload}) => {
+                if (payload.path === this.videoPath()) {
+                    this.endTranscription(payload.error);
+                }
+            }),
+        ];
+        this.destroyRef.onDestroy(() => {
+            for (const pending of unlisten) {
+                void pending?.then((stop) => stop()).catch(() => undefined);
+            }
+            this.revokeSubtitles();
+        });
+    }
 
     ngOnInit(): void {
         const path = this.route.snapshot.queryParamMap.get('path');
@@ -266,6 +324,86 @@ export class Review implements OnInit {
         this.isPlaying.set(false);
         this.videoPath.set(path);
         this.videoUrl.set(convertFileSrc(path));
+
+        this.revokeSubtitles();
+        this.endTranscription(null);
+        if (!this.isGif()) {
+            void this.loadSubtitles();
+            void this.followRunningJob(path);
+        }
+    }
+
+    async generateSubtitles(): Promise<void> {
+        if (this.transcribing() || this.isGif()) {
+            return;
+        }
+        const path = this.videoPath();
+        this.transcribing.set(true);
+        this.transcriptionError.set(null);
+        this.transcriptionProgress.set(null);
+        try {
+            await this.tauri.invoke<string>('transcribe_take', {path});
+            if (path === this.videoPath()) {
+                this.endTranscription(null);
+                await this.loadSubtitles();
+                this.toast.show('Subtitles saved beside the take', 'success');
+            }
+        } catch (e) {
+            if (path === this.videoPath()) {
+                const message = describeError(e, 'Transcription failed');
+                this.endTranscription(message);
+                this.toast.show(message, 'error');
+            }
+        }
+    }
+
+    /** A track added after the video loaded starts hidden. */
+    onTrackLoad(event: Event): void {
+        const track = (event.target as HTMLTrackElement | null)?.track;
+        if (track) {
+            track.mode = 'showing';
+        }
+    }
+
+    private async loadSubtitles(): Promise<void> {
+        const path = this.videoPath();
+        try {
+            const vtt = await this.tauri.invoke<string | null>('read_subtitles', {path});
+            if (path !== this.videoPath()) {
+                return;
+            }
+            this.revokeSubtitles();
+            if (vtt) {
+                this.subtitlesUrl.set(URL.createObjectURL(new Blob([vtt], {type: 'text/vtt'})));
+            }
+        } catch {
+            // Playback works without subtitles.
+        }
+    }
+
+    private async followRunningJob(path: string): Promise<void> {
+        try {
+            const running = await this.tauri.invoke<boolean>('is_transcribing', {path});
+            if (running && path === this.videoPath()) {
+                this.transcribing.set(true);
+            }
+        } catch {
+            // The progress events still arrive.
+        }
+    }
+
+    private revokeSubtitles(): void {
+        const url = this.subtitlesUrl();
+        if (url) {
+            URL.revokeObjectURL(url);
+            this.subtitlesUrl.set('');
+        }
+    }
+
+    private endTranscription(error: string | null): void {
+        this.transcribing.set(false);
+        this.transcriptionProgress.set(null);
+        this.transcriptionError.set(error);
     }
 
     private percentOf(seconds: number): number {

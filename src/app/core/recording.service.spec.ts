@@ -341,5 +341,14 @@ describe('RecordingService', () => {
 
             expect(toast.active()).toBeNull();
         });
+
+        it('asks the backend to transcribe a finished take in the background', async () => {
+            const {emit, invoke} = createService();
+
+            emit('recording_finished', {path: 'take.mp4', durationSecs: 10, achievedFps: 30, targetFps: 30});
+            await settle();
+
+            expect(invoke).toHaveBeenCalledWith('auto_transcribe', {path: 'take.mp4'});
+        });
     });
 });

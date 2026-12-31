@@ -52,9 +52,9 @@ impl Default for Settings {
             theme: "system".to_string(),
             overlay_follows_theme: true,
             srt_default: false,
-            ai_engine: "Ollama".to_string(),
-            ai_endpoint: "http://localhost:11434".to_string(),
-            ai_model: "whisper".to_string(),
+            ai_engine: "whisper.cpp".to_string(),
+            ai_endpoint: "http://127.0.0.1:8080".to_string(),
+            ai_model: "whisper-1".to_string(),
             ai_language: "en".to_string(),
             shortcut: default_shortcut(),
         }

@@ -157,6 +157,8 @@ export class RecordingService {
         }
 
         await this.tauri.invoke('close_overlay').catch(() => undefined);
+        // Not awaited: the take is already saved, so subtitles can finish later.
+        void this.tauri.invoke('auto_transcribe', {path: finished.path}).catch(() => undefined);
         await this.router.navigate(['/review'], {
             queryParams: {path: finished.path},
         });

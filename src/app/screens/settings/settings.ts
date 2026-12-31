@@ -4,6 +4,7 @@ import {Router} from '@angular/router';
 import {open} from '@tauri-apps/plugin-dialog';
 import {getVersion} from '@tauri-apps/api/app';
 import {SettingsService} from '../../core/settings.service';
+import {TauriService} from '../../core/tauri.service';
 import {ToastService} from '../../core/toast.service';
 import {describeError} from '../../core/recording.service';
 import {WindowFrame} from '../../shared/window-frame/window-frame';
@@ -22,6 +23,7 @@ type TabId = 'capture' | 'audio' | 'drawing' | 'ai' | 'output' | 'appearance' | 
 export class SettingsComponent implements OnInit, OnDestroy {
     private settingsService = inject(SettingsService);
     private toast = inject(ToastService);
+    private tauri = inject(TauriService);
     readonly router = inject(Router);
 
     readonly tabs: readonly {id: TabId; label: string}[] = [
@@ -58,24 +60,30 @@ export class SettingsComponent implements OnInit, OnDestroy {
     ];
     readonly engines = [
         {
-            label: 'Ollama',
-            endpoint: 'http://localhost:11434',
-            model: 'whisper-large-v3-turbo',
-            note: 'Talks to a local Ollama daemon. Models are pulled with ollama pull.',
+            label: 'whisper.cpp',
+            endpoint: 'http://127.0.0.1:8080',
+            model: 'whisper-1',
+            note: 'Local whisper.cpp server (whisper-server). Audio is sent as WAV, so it works without --convert.',
         },
         {
-            label: 'LM Studio',
-            endpoint: 'http://localhost:1234/v1',
-            model: 'whisper-large-v3',
-            note: "Uses LM Studio's local server. Start the server from its Developer tab first.",
+            label: 'Speaches',
+            endpoint: 'http://localhost:8000/v1',
+            model: 'Systran/faster-whisper-small',
+            note: 'Local Speaches (faster-whisper-server). Runs on your machine, audio stays local.',
         },
         {
             label: 'OpenAI-compatible',
-            endpoint: 'https://api.example.com/v1',
+            endpoint: 'https://api.openai.com/v1',
             model: 'whisper-1',
-            note: 'Any endpoint implementing the OpenAI audio/transcriptions spec. Audio leaves the machine.',
+            note: 'Any endpoint implementing the OpenAI audio/transcriptions API. Audio leaves this machine.',
         },
     ];
+
+    /** The key itself is never read back from the keychain. */
+    readonly hasApiKey = signal(false);
+    readonly apiKeyDraft = signal('');
+    readonly testing = signal(false);
+    readonly testResult = signal<{ok: boolean; message: string} | null>(null);
 
     /** Reported by Tauri; 'unknown' if the call fails. */
     readonly version = signal('…');
@@ -94,6 +102,11 @@ export class SettingsComponent implements OnInit, OnDestroy {
         if (current) {
             this.draft.set({...current});
         }
+
+        void this.tauri
+            .invoke<boolean>('has_transcription_key')
+            .then((stored) => this.hasApiKey.set(stored))
+            .catch(() => this.hasApiKey.set(false));
 
         await getVersion()
             .then((version) => this.version.set(version))
@@ -189,6 +202,42 @@ export class SettingsComponent implements OnInit, OnDestroy {
             await this.router.navigate(['/capture']);
         } catch (e) {
             this.toast.show(describeError(e, 'Could not save settings'), 'error');
+        }
+    }
+
+    async testConnection(): Promise<void> {
+        const draft = this.draft();
+        if (!draft || this.testing()) {
+            return;
+        }
+        this.testing.set(true);
+        this.testResult.set(null);
+        try {
+            const message = await this.tauri.invoke<string>('test_transcription', {settings: draft});
+            this.testResult.set({ok: true, message});
+        } catch (e) {
+            this.testResult.set({ok: false, message: describeError(e, 'Connection failed')});
+        } finally {
+            this.testing.set(false);
+        }
+    }
+
+    async saveApiKey(): Promise<void> {
+        await this.writeApiKey(this.apiKeyDraft().trim());
+    }
+
+    async clearApiKey(): Promise<void> {
+        await this.writeApiKey('');
+    }
+
+    private async writeApiKey(key: string): Promise<void> {
+        try {
+            await this.tauri.invoke('set_transcription_key', {key});
+            this.hasApiKey.set(key.length > 0);
+            this.apiKeyDraft.set('');
+            this.toast.show(key ? 'API key saved to the system keychain' : 'API key removed', 'success');
+        } catch (e) {
+            this.toast.show(describeError(e, 'Could not update the API key'), 'error');
         }
     }
 

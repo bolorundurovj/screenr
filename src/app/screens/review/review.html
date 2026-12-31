@@ -17,7 +17,11 @@
                 (timeupdate)="onTimeUpdate()"
                 (error)="onLoadError()"
                 (ended)="isPlaying.set(false)"
-            ></video>
+            >
+                @if (subtitlesUrl()) {
+                <track kind="subtitles" label="Subtitles" default [src]="subtitlesUrl()" (load)="onTrackLoad($event)" />
+                }
+            </video>
             } @if (loadError(); as message) {
             <div class="absolute inset-x-0 top-1/2 flex -translate-y-1/2 flex-col items-center gap-3 px-6">
                 <p class="text-center text-[13px] leading-relaxed text-white/80">{{ message }}</p>
@@ -135,6 +139,28 @@
                 >
                 step 1s, <kbd class="font-mono">I</kbd>/<kbd class="font-mono">O</kbd> set start and end
             </p>
+        </section>
+        } @if (!isGif()) {
+        <section
+            data-testid="subtitles"
+            class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border-soft bg-surface p-4"
+        >
+            <div class="flex min-w-0 flex-col gap-0.5">
+                <h2 class="text-[11.5px] font-semibold tracking-wide text-ink-2">Subtitles</h2>
+                <p class="text-[11.5px] text-muted" role="status">
+                    @if (transcribing()) { {{ progressLabel() }} } @else if (transcriptionError(); as error) {
+                    <span class="text-danger-text">{{ error }}</span> } @else if (subtitlesUrl()) { Saved as an .srt
+                    beside the take and shown on the player. } @else { Transcribe the take's audio into an .srt file. }
+                </p>
+            </div>
+            <button
+                type="button"
+                (click)="generateSubtitles()"
+                [disabled]="transcribing()"
+                class="h-9 flex-none rounded-[10px] border border-border bg-surface px-4 text-[13px] font-semibold text-ink transition-colors hover:bg-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-progress disabled:opacity-60"
+            >
+                {{ transcribing() ? 'Transcribing…' : subtitlesUrl() ? 'Regenerate subtitles' : 'Generate subtitles' }}
+            </button>
         </section>
         }
 
