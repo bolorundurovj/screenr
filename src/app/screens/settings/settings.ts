@@ -6,6 +6,7 @@ import {getVersion} from '@tauri-apps/api/app';
 import {SettingsService} from '../../core/settings.service';
 import {TauriService} from '../../core/tauri.service';
 import {ToastService} from '../../core/toast.service';
+import {UpdaterService} from '../../core/updater.service';
 import {describeError} from '../../core/recording.service';
 import {WindowFrame} from '../../shared/window-frame/window-frame';
 import {ToggleSwitch} from '../../shared/toggle-switch/toggle-switch';
@@ -25,6 +26,7 @@ export class SettingsComponent implements OnInit, OnDestroy {
     private toast = inject(ToastService);
     private tauri = inject(TauriService);
     readonly router = inject(Router);
+    readonly updater = inject(UpdaterService);
 
     readonly tabs: readonly {id: TabId; label: string}[] = [
         {id: 'capture', label: 'Capture'},

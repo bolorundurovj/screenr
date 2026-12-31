@@ -1,7 +1,9 @@
 import {Component, inject} from '@angular/core';
 import {RouterOutlet} from '@angular/router';
+import {getCurrentWindow} from '@tauri-apps/api/window';
 import {ToastService, ToastType} from './core/toast.service';
 import {WindowChromeService} from './core/window-chrome.service';
+import {UpdaterService} from './core/updater.service';
 
 @Component({
     selector: 'app-root',
@@ -13,6 +15,9 @@ export class AppComponent {
 
     constructor() {
         inject(WindowChromeService).start();
+        if (getCurrentWindow().label === 'main') {
+            void inject(UpdaterService).checkOnLaunch();
+        }
     }
 
     readonly toastStyles: Record<ToastType, string> = {

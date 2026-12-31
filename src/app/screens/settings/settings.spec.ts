@@ -4,6 +4,7 @@ import {beforeEach, describe, expect, it, vi} from 'vitest';
 import {SettingsComponent} from './settings';
 import {SettingsService} from '../../core/settings.service';
 import {ToastService} from '../../core/toast.service';
+import {UpdaterService} from '../../core/updater.service';
 import {TauriService} from '../../core/tauri.service';
 import {Settings} from '../../core/models';
 
@@ -21,6 +22,7 @@ function create() {
                 },
             },
             {provide: ToastService, useValue: {show: vi.fn()}},
+            {provide: UpdaterService, useValue: {}},
             {provide: Router, useValue: {navigate: vi.fn()}},
         ],
     });
@@ -89,6 +91,7 @@ describe('Settings transcription', () => {
                     useValue: {settings: () => null, loaded: () => true, save: vi.fn()},
                 },
                 {provide: ToastService, useValue: {show: vi.fn()}},
+                {provide: UpdaterService, useValue: {}},
                 {provide: Router, useValue: {navigate: vi.fn()}},
                 {provide: TauriService, useValue: {invoke}},
             ],

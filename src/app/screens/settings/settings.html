@@ -436,14 +436,40 @@
                     <p class="font-mono text-[11.5px] text-muted">Version {{ version() }}</p>
                 </header>
 
-                <div class="flex items-center gap-3 border-t border-border-soft pt-3.5">
-                    <button
-                        type="button"
-                        (click)="notImplemented()"
-                        class="h-10 rounded-[10px] border border-border bg-surface px-4 text-[13px] font-semibold text-ink transition-colors hover:bg-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-                    >
-                        Check for updates
-                    </button>
+                @let update = updater.state();
+                <div class="flex flex-col gap-3 border-t border-border-soft pt-3.5">
+                    <div class="flex flex-wrap items-center gap-3">
+                        <button
+                            type="button"
+                            (click)="updater.check()"
+                            [disabled]="update.status === 'checking' || update.status === 'installing'"
+                            class="h-10 rounded-[10px] border border-border bg-surface px-4 text-[13px] font-semibold text-ink transition-colors hover:bg-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                            {{ update.status === 'checking' ? 'Checking...' : 'Check for updates' }}
+                        </button>
+                        @if (update.status === 'available' || (update.status === 'error' && update.update)) {
+                        <button
+                            type="button"
+                            (click)="updater.install()"
+                            class="h-10 rounded-[10px] bg-accent px-4 text-[13px] font-semibold text-white transition-colors hover:bg-accent-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                        >
+                            Download and restart
+                        </button>
+                        } @else if (update.status === 'installing') {
+                        <span class="text-[12.5px] text-muted">Downloading version {{ update.update.version }}...</span>
+                        }
+                    </div>
+                    <div aria-live="polite" class="text-[12.5px] leading-relaxed">
+                        @if (update.status === 'up-to-date') {
+                        <p class="text-muted">ScreenR is up to date.</p>
+                        } @else if (update.status === 'available') {
+                        <p class="text-ink">Version {{ update.update.version }} is available.</p>
+                        @if (update.update.notes) {
+                        <p class="mt-1 whitespace-pre-line text-muted">{{ update.update.notes }}</p>
+                        } } @else if (update.status === 'error') {
+                        <p class="text-danger-text">{{ update.message }}</p>
+                        }
+                    </div>
                 </div>
 
                 <p class="text-[11.5px] leading-relaxed text-muted-2">Encoding by FFmpeg · MIT licensed.</p>

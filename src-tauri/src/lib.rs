@@ -7,6 +7,7 @@ pub mod overlay;
 pub mod platform;
 pub mod settings;
 pub mod transcribe;
+pub mod updater;
 #[cfg(target_os = "windows")]
 pub mod window_capture;
 
@@ -243,6 +244,10 @@ pub fn run() {
                 eprintln!("could not register global shortcut: {e}");
             }
 
+            #[cfg(desktop)]
+            app.handle()
+                .plugin(tauri_plugin_updater::Builder::new().build())?;
+
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -275,6 +280,8 @@ pub fn run() {
             transcribe::test_transcription,
             transcribe::set_transcription_key,
             transcribe::has_transcription_key,
+            updater::check_for_update,
+            updater::install_update
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
