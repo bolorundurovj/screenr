@@ -1,10 +1,14 @@
+use crate::audio::{AudioTrack, MicRecording, Source};
+use crate::settings::Settings;
 use crate::AppState;
 use base64::{engine::general_purpose, Engine as _};
 use ffmpeg_sidecar::command::FfmpegCommand;
 use image::RgbaImage;
 use serde::Serialize;
-use std::sync::atomic::Ordering;
+use std::io::Write;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
+use std::sync::Arc;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, State};
 use xcap::{Frame, Monitor, VideoRecorder, Window};
@@ -400,6 +404,83 @@ fn codec_for_format(format: &str) -> &'static str {
     }
 }
 
+fn audio_wav_path(output_path: &str, source: Source) -> std::path::PathBuf {
+    let extension = match source {
+        Source::Microphone => "mic.wav",
+        Source::System => "system.wav",
+    };
+    std::path::PathBuf::from(output_path).with_extension(extension)
+}
+
+/// A failed source only warns: losing one track should not cost the take.
+fn start_audio(
+    app: &AppHandle,
+    settings: &Settings,
+    output_path: &str,
+    is_paused: &Arc<AtomicBool>,
+) -> Vec<(Source, MicRecording)> {
+    let mut wanted = Vec::new();
+    if settings.mic {
+        wanted.push(Source::Microphone);
+    }
+    if settings.system_audio && crate::audio::SYSTEM_AUDIO_SUPPORTED {
+        wanted.push(Source::System);
+    }
+
+    let mut started = Vec::new();
+    for source in wanted {
+        let path = audio_wav_path(output_path, source);
+        let result = match source {
+            Source::Microphone => crate::audio::start(path, is_paused.clone()),
+            Source::System => crate::audio::start_system(path, is_paused.clone()),
+        };
+        match result {
+            Ok(recording) => started.push((source, recording)),
+            Err(e) => {
+                eprintln!("continuing without {}: {e}", source.label());
+                let _ = app.emit("recording_warning", e);
+            }
+        }
+    }
+    started
+}
+
+fn abort_take(
+    app: &AppHandle,
+    is_recording: &AtomicBool,
+    is_paused: &AtomicBool,
+    audio: Vec<(Source, MicRecording)>,
+    output_path: &str,
+    reason: Option<String>,
+) {
+    for (_, recording) in audio {
+        let _ = recording.finish();
+    }
+    // Removed by path rather than via `finish`, which keeps quiet about a WAV
+    // holding only its header.
+    for source in [Source::Microphone, Source::System] {
+        let _ = std::fs::remove_file(audio_wav_path(output_path, source));
+    }
+    let _ = std::fs::remove_file(output_path);
+
+    is_recording.store(false, Ordering::SeqCst);
+    is_paused.store(false, Ordering::SeqCst);
+    crate::overlay::close(app);
+
+    if let Some(reason) = reason {
+        eprintln!("{reason}");
+        let _ = app.emit("recording_error", reason);
+    }
+    let _ = app.emit(
+        "recording_state",
+        RecordingStatePayload {
+            is_recording: false,
+            is_paused: false,
+            elapsed_secs: 0,
+        },
+    );
+}
+
 /// Target frame size for a resolution preference, preserving aspect ratio.
 /// FFmpeg's H.264 encoder requires even dimensions.
 fn target_size(source: (u32, u32), resolution: &str) -> (u32, u32) {
@@ -479,8 +560,14 @@ pub fn start_recording(
             .filter_map(|id| CaptureTarget::resolve(id))
             .collect();
         if targets.is_empty() {
-            is_recording.store(false, Ordering::SeqCst);
-            eprintln!("every source disappeared before capture started");
+            abort_take(
+                &app,
+                &is_recording,
+                &is_paused,
+                Vec::new(),
+                &output_path,
+                Some("Every source disappeared before capture started".to_string()),
+            );
             return;
         }
 
@@ -494,39 +581,12 @@ pub fn start_recording(
 
         // Started after the countdown so the tracks share a start point, and
         // before ffmpeg so no speech is clipped from the opening moment.
-        let mic = if settings.mic {
-            let wav = std::path::PathBuf::from(&output_path).with_extension("mic.wav");
-            match crate::audio::start(wav) {
-                Ok(recording) => Some(recording),
-                Err(e) => {
-                    // A missing mic downgrades the take to silent rather than
-                    // losing the recording entirely.
-                    eprintln!("continuing without microphone: {e}");
-                    let _ = app.emit("recording_warning", e);
-                    None
-                }
-            }
-        } else {
-            None
-        };
+        let audio = start_audio(&app, &settings, &output_path, &is_paused);
 
         // Cancelled during the countdown: leave without spawning ffmpeg, which
         // would otherwise write and announce an empty take.
         if !is_recording.load(Ordering::SeqCst) {
-            if let Some(mic) = mic {
-                if let Some(wav) = mic.finish() {
-                    let _ = std::fs::remove_file(wav);
-                }
-            }
-            crate::overlay::close(&app);
-            let _ = app.emit(
-                "recording_state",
-                RecordingStatePayload {
-                    is_recording: false,
-                    is_paused: false,
-                    elapsed_secs: 0,
-                },
-            );
+            abort_take(&app, &is_recording, &is_paused, audio, &output_path, None);
             return;
         }
 
@@ -558,8 +618,14 @@ pub fn start_recording(
         {
             Ok(f) => f,
             Err(e) => {
-                is_recording.store(false, Ordering::SeqCst);
-                eprintln!("Failed to spawn ffmpeg: {}", e);
+                abort_take(
+                    &app,
+                    &is_recording,
+                    &is_paused,
+                    audio,
+                    &output_path,
+                    Some(format!("Could not start the video encoder: {e}")),
+                );
                 return;
             }
         };
@@ -567,13 +633,19 @@ pub fn start_recording(
         let mut stdin = match ffmpeg.take_stdin() {
             Some(s) => s,
             None => {
-                is_recording.store(false, Ordering::SeqCst);
-                eprintln!("Failed to open ffmpeg stdin");
+                let _ = ffmpeg.kill();
+                let _ = ffmpeg.wait();
+                abort_take(
+                    &app,
+                    &is_recording,
+                    &is_paused,
+                    audio,
+                    &output_path,
+                    Some("Could not connect to the video encoder".to_string()),
+                );
                 return;
             }
         };
-
-        use std::io::Write;
 
         let frame_duration = Duration::from_nanos(1_000_000_000 / fps as u64);
 
@@ -749,15 +821,21 @@ pub fn start_recording(
         }
 
         // Muxing happens after the video is closed, so the take exists on disk
-        // even if merging the microphone track fails.
-        if let Some(mic) = mic {
-            if let Some(wav) = mic.finish() {
-                let video = std::path::Path::new(&output_path);
-                if let Err(e) = crate::audio::mux_into_video(video, &wav, &settings.format) {
-                    eprintln!("keeping the silent take: {e}");
-                    let _ = app.emit("recording_warning", e);
-                }
-                let _ = std::fs::remove_file(&wav);
+        // even if merging the audio tracks fails.
+        let tracks: Vec<AudioTrack> = audio
+            .into_iter()
+            .filter_map(|(source, recording)| {
+                recording.finish().map(|path| AudioTrack { path, source })
+            })
+            .collect();
+        if !tracks.is_empty() {
+            let video = std::path::Path::new(&output_path);
+            if let Err(e) = crate::audio::mux_into_video(video, &tracks, &settings.format) {
+                eprintln!("keeping the silent take: {e}");
+                let _ = app.emit("recording_warning", e);
+            }
+            for track in &tracks {
+                let _ = std::fs::remove_file(&track.path);
             }
         }
 

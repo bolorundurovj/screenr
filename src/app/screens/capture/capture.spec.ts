@@ -1,3 +1,4 @@
+import {signal} from '@angular/core';
 import {TestBed} from '@angular/core/testing';
 import {Router} from '@angular/router';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
@@ -5,7 +6,7 @@ import {Capture} from './capture';
 import {TauriService} from '../../core/tauri.service';
 import {RecordingService} from '../../core/recording.service';
 import {SettingsService} from '../../core/settings.service';
-import {VideoSource} from '../../core/models';
+import {Settings, VideoSource} from '../../core/models';
 
 function source(over: Partial<VideoSource> = {}): VideoSource {
     return {
@@ -30,8 +31,15 @@ const WINDOWS = [
     source({id: 'window:11', name: 'Browser', app: 'chrome', width: 1200, height: 800}),
 ];
 
-function createCapture() {
-    const recording = {start: vi.fn(), active: () => false, stop: vi.fn()};
+function createCapture(settings: Partial<Settings> | null = null, systemAudioSupported = true) {
+    const encoderReady = signal(true);
+    const recording = {
+        start: vi.fn(),
+        active: () => false,
+        stop: vi.fn(),
+        encoderReady,
+        retryEncoder: vi.fn(() => Promise.resolve()),
+    };
     const tauri = {
         invoke: vi.fn((cmd: string) => Promise.resolve(cmd === 'get_displays' ? DISPLAYS : WINDOWS)),
         listen: vi.fn(),
@@ -42,7 +50,14 @@ function createCapture() {
         providers: [
             {provide: TauriService, useValue: tauri},
             {provide: RecordingService, useValue: recording},
-            {provide: SettingsService, useValue: {settings: () => null, save: vi.fn()}},
+            {
+                provide: SettingsService,
+                useValue: {
+                    settings: () => settings,
+                    systemAudioSupported: () => systemAudioSupported,
+                    save: vi.fn(),
+                },
+            },
             {provide: Router, useValue: {navigate: vi.fn()}},
         ],
     });
@@ -171,6 +186,29 @@ describe('Capture', () => {
             capture.confirm();
 
             expect(recording.start).toHaveBeenCalledWith([WINDOWS[1]]);
+        });
+    });
+
+    describe('encoder', () => {
+        it('allows recording once the encoder is ready', () => {
+            expect(capture.canRecord()).toBe(true);
+        });
+
+        it('keeps the record buttons disabled until the encoder is ready', () => {
+            const built = createCapture();
+            built.recording.encoderReady.set(false);
+
+            expect(built.capture.canRecord()).toBe(false);
+            built.capture.openPicker('display');
+            expect(built.capture.picker()).toBeNull();
+        });
+
+        it('retries the encoder download', () => {
+            const built = createCapture();
+
+            built.capture.retryEncoder();
+
+            expect(built.recording.retryEncoder).toHaveBeenCalled();
         });
     });
 

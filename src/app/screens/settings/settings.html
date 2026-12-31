@@ -93,7 +93,8 @@
                 <header class="flex flex-col gap-1">
                     <h2 class="text-[18px] font-semibold tracking-tight">Audio tracks</h2>
                     <p class="max-w-[48ch] text-[13px] leading-relaxed text-muted">
-                        The microphone records as a separate track and is merged into the take when you stop.
+                        Each source records as a separate track and is merged into the take when you stop. With both on,
+                        a mixed track plays by default.
                     </p>
                 </header>
 
@@ -111,21 +112,36 @@
                         />
                     </div>
 
+                    @if (systemAudioSupported()) {
+                    <div class="flex items-center justify-between gap-4 border-t border-border-soft py-3.5">
+                        <span class="flex flex-col gap-0.5">
+                            <span class="text-[13.5px] font-semibold">System sound</span>
+                            <span class="text-[12px] text-muted-2">Loopback / desktop audio</span>
+                        </span>
+                        <app-toggle-switch
+                            ariaLabel="System sound"
+                            [ngModel]="s.systemAudio"
+                            (ngModelChange)="update('systemAudio', $event)"
+                            name="systemAudio"
+                        />
+                    </div>
+                    } @else {
                     <div
                         class="flex items-center justify-between gap-4 border-t border-border-soft py-3.5 opacity-60"
-                        title="System sound capture is coming in a future release"
+                        title="System sound capture on macOS is coming in a future release"
                     >
                         <span class="flex flex-col gap-0.5">
                             <span class="text-[13.5px] font-semibold">System sound</span>
-                            <span class="text-[12px] text-muted-2">Loopback / desktop audio · coming soon</span>
+                            <span class="text-[12px] text-muted-2">Loopback / desktop audio · not on macOS yet</span>
                         </span>
                         <app-toggle-switch
-                            ariaLabel="System sound, coming soon"
+                            ariaLabel="System sound, not available on this platform yet"
                             [disabled]="true"
                             [ngModel]="false"
                             name="systemAudio"
                         />
                     </div>
+                    }
                 </div>
             </section>
             } @case ('drawing') {

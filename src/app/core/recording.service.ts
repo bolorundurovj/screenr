@@ -5,6 +5,8 @@ import {TauriService} from './tauri.service';
 import {ToastService} from './toast.service';
 import {IDLE_RECORDING_STATE, RecordingFinished, RecordingState, VideoSource} from './models';
 
+export type EncoderStatus = 'downloading' | 'ready' | 'failed';
+
 @Injectable({providedIn: 'root'})
 export class RecordingService {
     private tauri = inject(TauriService);
@@ -15,11 +17,9 @@ export class RecordingService {
     /** 3, 2, 1 before capture starts; null when no countdown is running. */
     readonly countdown = signal<number | null>(null);
 
-    /**
-     * False until ffmpeg is on disk. The first launch downloads it, and
-     * recording cannot start before that finishes.
-     */
-    readonly encoderReady = signal(false);
+    /** The first launch downloads ffmpeg, and recording cannot start before that finishes. */
+    readonly encoderStatus = signal<EncoderStatus>('downloading');
+    readonly encoderReady = computed(() => this.encoderStatus() === 'ready');
 
     /**
      * True from the moment a take is requested until it finishes.
@@ -53,7 +53,7 @@ export class RecordingService {
 
         this.tauri.listen<RecordingFinished>('recording_finished', ({payload}) => this.onFinished(payload));
 
-        this.tauri.listen<boolean>('ffmpeg_ready', ({payload}) => this.encoderReady.set(payload));
+        void this.watchEncoder();
 
         // Non-fatal problems such as a missing microphone: the take still runs.
         this.tauri.listen<string>('recording_warning', ({payload}) => {
@@ -62,8 +62,30 @@ export class RecordingService {
             }
         });
 
+        this.tauri.listen<string>('recording_error', ({payload}) => {
+            this.reset();
+            if (this.isMainWindow) {
+                this.toast.show(describeError(payload, 'Recording failed'), 'error');
+            }
+        });
+
         if (this.isMainWindow) {
             this.tauri.listen('shortcut_toggle_recording', () => this.toggle());
+        }
+    }
+
+    async retryEncoder(): Promise<void> {
+        this.encoderStatus.set('downloading');
+        try {
+            // A fast retry can emit ready before this returns, so a stale
+            // downloading reply must not overwrite it.
+            const status = await this.tauri.invoke<EncoderStatus>('retry_encoder_download');
+            if (status !== 'downloading') {
+                this.encoderStatus.set(status);
+            }
+        } catch (e) {
+            this.encoderStatus.set('failed');
+            this.toast.show(describeError(e, 'Could not retry the encoder download'), 'error');
         }
     }
 
@@ -92,6 +114,9 @@ export class RecordingService {
     async toggle(): Promise<void> {
         if (this.active()) {
             await this.stop();
+            return;
+        }
+        if (!this.encoderReady()) {
             return;
         }
 
@@ -130,6 +155,27 @@ export class RecordingService {
         await this.router.navigate(['/review'], {
             queryParams: {path: finished.path},
         });
+    }
+
+    /**
+     * The download may finish before this window is listening, so the stored
+     * status is queried as well. Listening first means neither order loses
+     * it, and an event that lands mid-query is newer than the query result.
+     */
+    private async watchEncoder(): Promise<void> {
+        let heard = false;
+        await this.tauri.listen<EncoderStatus>('encoder_status', ({payload}) => {
+            heard = true;
+            this.encoderStatus.set(payload);
+        });
+        try {
+            const status = await this.tauri.invoke<EncoderStatus>('get_encoder_status');
+            if (!heard) {
+                this.encoderStatus.set(status);
+            }
+        } catch {
+            // Stays at downloading; the event still updates it.
+        }
     }
 
     private reset(): void {

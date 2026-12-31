@@ -79,6 +79,8 @@ export class SettingsComponent implements OnInit {
     /** Reported by Tauri; 'unknown' if the call fails. */
     readonly version = signal('…');
 
+    readonly systemAudioSupported = this.settingsService.systemAudioSupported;
+
     readonly activeTab = signal<TabId>('capture');
     /** Working copy; committed to the backend on Done. */
     readonly draft = signal<Settings | null>(null);

@@ -1,7 +1,7 @@
 import {TestBed} from '@angular/core/testing';
 import {Router} from '@angular/router';
 import {describe, expect, it, vi} from 'vitest';
-import {describeError, RecordingService} from './recording.service';
+import {describeError, EncoderStatus, RecordingService} from './recording.service';
 import {TauriService} from './tauri.service';
 import {ToastService} from './toast.service';
 import {RecordingState, VideoSource} from './models';
@@ -34,7 +34,10 @@ const PRIMARY: VideoSource = {
 
 const SECONDARY: VideoSource = {...PRIMARY, id: 'monitor:2', name: 'Display 2', isPrimary: false};
 
-function createService(displays: VideoSource[] = [SECONDARY, PRIMARY]) {
+/** Lets the constructor's listen-then-query sequence finish. */
+const settle = () => new Promise((resolve) => setTimeout(resolve));
+
+function createService(displays: VideoSource[] = [SECONDARY, PRIMARY], encoder: EncoderStatus = 'ready') {
     /** Event name -> handler, so tests can push backend events in. */
     const handlers = new Map<string, (event: {payload: unknown}) => void>();
 
@@ -43,6 +46,12 @@ function createService(displays: VideoSource[] = [SECONDARY, PRIMARY]) {
     const invoke = vi.fn((cmd: string): Promise<unknown> => {
         if (cmd === 'get_displays') {
             return Promise.resolve(displays);
+        }
+        if (cmd === 'get_encoder_status') {
+            return Promise.resolve(encoder);
+        }
+        if (cmd === 'retry_encoder_download') {
+            return Promise.resolve('downloading');
         }
         return Promise.resolve('C:/Videos/ScreenR/take.mp4');
     });
@@ -93,6 +102,8 @@ describe('RecordingService', () => {
 
         it('ignores an empty selection', async () => {
             const {service, invoke} = createService();
+            await settle();
+            invoke.mockClear();
             await service.start([]);
             expect(invoke).not.toHaveBeenCalled();
         });
@@ -130,6 +141,7 @@ describe('RecordingService', () => {
     describe('shortcut toggle', () => {
         it('records the primary display when idle', async () => {
             const {service, invoke} = createService();
+            await settle();
 
             await service.toggle();
 
@@ -140,6 +152,7 @@ describe('RecordingService', () => {
 
         it('falls back to the first display when none is primary', async () => {
             const {service, invoke} = createService([SECONDARY]);
+            await settle();
 
             await service.toggle();
 
@@ -171,11 +184,61 @@ describe('RecordingService', () => {
         it('reports when there is no display to record', async () => {
             const {service, invoke} = createService([]);
             const toast = TestBed.inject(ToastService);
+            await settle();
 
             await service.toggle();
 
             expect(invoke).not.toHaveBeenCalledWith('start_recording', expect.anything());
             expect(toast.active()?.type).toBe('error');
+        });
+
+        it('is ignored until the encoder is ready', async () => {
+            const {service, invoke} = createService(undefined, 'downloading');
+            await settle();
+
+            await service.toggle();
+
+            expect(invoke).not.toHaveBeenCalledWith('get_displays');
+            expect(invoke).not.toHaveBeenCalledWith('start_recording', expect.anything());
+        });
+    });
+
+    describe('encoder status', () => {
+        it('uses the status from the initial query', async () => {
+            const {service} = createService(undefined, 'failed');
+            await settle();
+
+            expect(service.encoderStatus()).toBe('failed');
+            expect(service.encoderReady()).toBe(false);
+        });
+
+        it('lets a later event override the initial query', async () => {
+            const {service, emit} = createService(undefined, 'downloading');
+            await settle();
+
+            emit('encoder_status', 'ready');
+
+            expect(service.encoderStatus()).toBe('ready');
+            expect(service.encoderReady()).toBe(true);
+        });
+
+        it('keeps an event that lands before the query answers', async () => {
+            const {service, emit} = createService(undefined, 'downloading');
+
+            emit('encoder_status', 'ready');
+            await settle();
+
+            expect(service.encoderStatus()).toBe('ready');
+        });
+
+        it('retries a failed download through the backend', async () => {
+            const {service, invoke} = createService(undefined, 'failed');
+            await settle();
+
+            await service.retryEncoder();
+
+            expect(invoke).toHaveBeenCalledWith('retry_encoder_download');
+            expect(service.encoderStatus()).toBe('downloading');
         });
     });
 
@@ -206,6 +269,19 @@ describe('RecordingService', () => {
             emit('recording_state', recordingState({isRecording: false}));
 
             expect(service.active()).toBe(false);
+        });
+
+        it('goes idle and reports a take the backend abandoned', async () => {
+            const {service, emit} = createService();
+            const toast = TestBed.inject(ToastService);
+            await service.start([PRIMARY]);
+            emit('countdown_tick', 2);
+
+            emit('recording_error', 'Could not start the encoder');
+
+            expect(service.active()).toBe(false);
+            expect(service.countdown()).toBeNull();
+            expect(toast.active()).toEqual({message: 'Could not start the encoder', type: 'error'});
         });
     });
 });

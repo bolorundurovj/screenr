@@ -8,6 +8,7 @@
 //! ```
 
 use ffmpeg_sidecar::command::FfmpegCommand;
+use screenr_lib::audio::{AudioTrack, Source};
 use screenr_lib::export;
 use std::path::{Path, PathBuf};
 
@@ -152,7 +153,11 @@ fn a_muxed_take_carries_an_audio_stream() {
         .unwrap_or(false);
     assert!(made_audio, "could not synthesise audio");
 
-    screenr_lib::audio::mux_into_video(&video, &audio, "mp4").expect("mux should succeed");
+    let tracks = [AudioTrack {
+        path: audio.clone(),
+        source: Source::Microphone,
+    }];
+    screenr_lib::audio::mux_into_video(&video, &tracks, "mp4").expect("mux should succeed");
 
     let probe = std::process::Command::new("ffprobe")
         .args([
@@ -172,6 +177,82 @@ fn a_muxed_take_carries_an_audio_stream() {
         String::from_utf8_lossy(&probe.stdout).contains("audio"),
         "muxed file has no audio stream"
     );
+}
+
+fn make_tone(path: &Path, frequency: u32) -> bool {
+    FfmpegCommand::new()
+        .args(["-y", "-f", "lavfi"])
+        .args(["-i", &format!("sine=frequency={frequency}:duration=3")])
+        .arg(path.to_string_lossy().to_string())
+        .spawn()
+        .and_then(|mut child| child.wait())
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+#[test]
+#[ignore = "needs ffmpeg"]
+fn mic_and_system_sound_become_a_mix_and_two_labelled_tracks() {
+    for format in ["mp4", "webm"] {
+        let dir = scratch(&format!("mux-two-{format}"));
+        let video = dir.join(format!("take.{format}"));
+        let mic = dir.join("take.mic.wav");
+        let system = dir.join("take.system.wav");
+        let clip = dir.join("clip.mp4");
+        assert!(make_clip(&clip, 3), "could not synthesise a clip");
+        if format == "webm" {
+            let converted = FfmpegCommand::new()
+                .args(["-y", "-i"])
+                .arg(clip.to_string_lossy().to_string())
+                .args(["-c:v", "libvpx-vp9", "-b:v", "0", "-crf", "40"])
+                .arg(video.to_string_lossy().to_string())
+                .spawn()
+                .and_then(|mut child| child.wait())
+                .map(|s| s.success())
+                .unwrap_or(false);
+            assert!(converted, "could not make a webm clip");
+        } else {
+            std::fs::copy(&clip, &video).expect("copy clip");
+        }
+        assert!(make_tone(&mic, 440), "could not synthesise mic audio");
+        assert!(make_tone(&system, 880), "could not synthesise system audio");
+
+        let tracks = [
+            AudioTrack {
+                path: mic,
+                source: Source::Microphone,
+            },
+            AudioTrack {
+                path: system,
+                source: Source::System,
+            },
+        ];
+        screenr_lib::audio::mux_into_video(&video, &tracks, format).expect("mux should succeed");
+
+        // MP4 keeps a stream's title as its handler name.
+        let tag = if format == "mp4" {
+            "handler_name"
+        } else {
+            "title"
+        };
+        let probe = std::process::Command::new("ffprobe")
+            .args(["-v", "error", "-select_streams", "a"])
+            .args(["-show_entries", &format!("stream=index:stream_tags={tag}")])
+            .args(["-of", "csv=p=0"])
+            .arg(&video)
+            .output()
+            .expect("ffprobe");
+        let listing = String::from_utf8_lossy(&probe.stdout);
+        let titles: Vec<&str> = listing
+            .lines()
+            .filter_map(|line| line.split(',').nth(1))
+            .collect();
+        assert_eq!(
+            titles,
+            ["Mix", "Microphone", "System"],
+            "{format}: {listing}"
+        );
+    }
 }
 
 #[test]

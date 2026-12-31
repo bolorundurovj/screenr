@@ -14,8 +14,16 @@ export class SettingsService {
     readonly settings = this.current.asReadonly();
     readonly loaded = computed(() => this.current() !== null);
 
+    private readonly systemAudio = signal(false);
+
+    readonly systemAudioSupported = this.systemAudio.asReadonly();
+
     /** Called once at startup so every screen sees the right theme. */
     async load(): Promise<void> {
+        this.tauri
+            .invoke<boolean>('system_audio_supported')
+            .then((supported) => this.systemAudio.set(supported))
+            .catch(() => this.systemAudio.set(false));
         try {
             const settings = await this.tauri.invoke<Settings>('get_settings');
             this.apply(settings);

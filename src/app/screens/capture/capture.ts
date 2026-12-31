@@ -49,9 +49,30 @@ export class Capture implements OnInit {
         return count > 1 ? `Record ${count} displays` : 'Record display';
     });
 
+    readonly canRecord = this.recording.encoderReady;
+
+    readonly systemAudioSupported = this.settingsService.systemAudioSupported;
+
+    readonly systemAudioOn = computed(() => this.systemAudioSupported() && !!this.settings()?.systemAudio);
+
     readonly silent = computed(() => {
         const s = this.settings();
-        return !!s && !s.mic;
+        return !!s && !s.mic && !this.systemAudioOn();
+    });
+
+    readonly audioCaption = computed(() => {
+        const mic = !!this.settings()?.mic;
+        const system = this.systemAudioOn();
+        if (mic && system) {
+            return 'Recording your microphone and system sound as separate tracks, plus a mixed track for players.';
+        }
+        if (system) {
+            return 'Recording system sound as a separate track.';
+        }
+        if (mic) {
+            return 'Recording your microphone as a separate track.';
+        }
+        return 'Video only. No audio is recorded.';
     });
 
     async ngOnInit(): Promise<void> {
@@ -72,6 +93,9 @@ export class Capture implements OnInit {
     }
 
     openPicker(kind: PickerKind): void {
+        if (!this.canRecord()) {
+            return;
+        }
         this.selected.set(new Set());
         this.picker.set(kind);
     }
@@ -120,6 +144,10 @@ export class Capture implements OnInit {
         }
         this.picker.set(null);
         void this.recording.start(chosen);
+    }
+
+    retryEncoder(): void {
+        void this.recording.retryEncoder();
     }
 
     async updateAudio(key: 'mic' | 'systemAudio', value: boolean): Promise<void> {

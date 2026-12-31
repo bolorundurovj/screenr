@@ -32,7 +32,8 @@
             <button
                 type="button"
                 (click)="openPicker('display')"
-                class="flex items-center gap-3.5 rounded-[13px] bg-accent px-4 py-4 text-left text-white shadow-[0_10px_24px_-14px_rgba(47,95,216,0.9)] transition-colors hover:bg-accent-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                [disabled]="!canRecord()"
+                class="flex items-center gap-3.5 rounded-[13px] bg-accent px-4 py-4 text-left text-white shadow-[0_10px_24px_-14px_rgba(47,95,216,0.9)] transition-colors hover:bg-accent-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-accent"
             >
                 <app-icon name="display" [size]="22" />
                 <span class="flex flex-col gap-0.5">
@@ -44,7 +45,8 @@
             <button
                 type="button"
                 (click)="openPicker('window')"
-                class="flex items-center gap-3.5 rounded-[13px] border border-border bg-surface px-4 py-4 text-left text-ink transition-colors hover:bg-surface-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                [disabled]="!canRecord()"
+                class="flex items-center gap-3.5 rounded-[13px] border border-border bg-surface px-4 py-4 text-left text-ink transition-colors hover:bg-surface-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-surface"
             >
                 <app-icon name="window" [size]="22" />
                 <span class="flex flex-col gap-0.5">
@@ -74,35 +76,63 @@
                     />
                 </div>
 
+                @if (systemAudioSupported()) {
                 <div
-                    class="flex items-center justify-between gap-2 rounded-[10px] border border-border-2 bg-surface py-2.5 pl-3 pr-2.5 opacity-60"
-                    title="System sound capture is coming in a future release"
+                    class="flex items-center justify-between gap-2 rounded-[10px] border border-border-2 bg-surface py-2.5 pl-3 pr-2.5"
                 >
                     <span class="flex flex-col">
                         <span class="text-[13px] font-semibold text-ink">System sound</span>
-                        <span class="text-[11px] text-muted-2">Coming soon</span>
+                        <span class="text-[11px] text-muted-2">What your computer plays</span>
                     </span>
                     <app-toggle-switch
-                        ariaLabel="System sound, coming soon"
+                        ariaLabel="System sound"
+                        [ngModel]="s.systemAudio"
+                        (ngModelChange)="updateAudio('systemAudio', $event)"
+                        name="systemAudio"
+                    />
+                </div>
+                } @else {
+                <div
+                    class="flex items-center justify-between gap-2 rounded-[10px] border border-border-2 bg-surface py-2.5 pl-3 pr-2.5 opacity-60"
+                    title="System sound capture on macOS is coming in a future release"
+                >
+                    <span class="flex flex-col">
+                        <span class="text-[13px] font-semibold text-ink">System sound</span>
+                        <span class="text-[11px] text-muted-2">Not on macOS yet</span>
+                    </span>
+                    <app-toggle-switch
+                        ariaLabel="System sound, not available on this platform yet"
                         [disabled]="true"
                         [ngModel]="false"
                         name="systemAudio"
                     />
                 </div>
+                }
             </div>
 
-            <p class="text-[11.5px] leading-relaxed text-muted-2">
-                @if (silent()) { Video only. The microphone is off. } @else { Recording your microphone as a separate
-                track. }
-            </p>
+            <p class="text-[11.5px] leading-relaxed text-muted-2">{{ audioCaption() }}</p>
         </section>
-        } @if (!recording.encoderReady()) {
+        } @switch (recording.encoderStatus()) { @case ('downloading') {
         <p
             class="rounded-[10px] border border-border-soft bg-surface-2 px-3 py-2 text-center text-[11.5px] text-muted-2"
         >
             Preparing the video encoder. Recording will be available in a moment.
         </p>
-        }
+        } @case ('failed') {
+        <div
+            role="alert"
+            class="flex items-center justify-between gap-3 rounded-[10px] border border-border-soft bg-surface-2 px-3 py-2 text-[11.5px] text-muted-2"
+        >
+            <span>Could not download the video encoder. Check your connection and try again.</span>
+            <button
+                type="button"
+                (click)="retryEncoder()"
+                class="h-7 flex-none rounded-[8px] bg-accent px-3 text-[12px] font-semibold text-white transition-colors hover:bg-accent-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+                Retry
+            </button>
+        </div>
+        } }
 
         <div class="mt-auto flex flex-wrap items-center justify-center gap-1.5 text-[11.5px] text-muted-2">
             <kbd
