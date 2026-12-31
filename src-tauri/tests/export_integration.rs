@@ -277,3 +277,52 @@ fn retiming_stretches_a_take_to_real_time() {
         "expected about 6s after retiming, got {corrected}s"
     );
 }
+
+#[test]
+#[ignore = "needs ffmpeg"]
+fn retiming_a_webm_keeps_it_webm() {
+    use screenr_lib::capture;
+
+    let dir = scratch("retime-webm");
+    let source = dir.join("take.webm");
+    let made = FfmpegCommand::new()
+        .args(["-y", "-f", "lavfi"])
+        .args(["-i", "testsrc=size=320x240:rate=30:duration=2"])
+        .args([
+            "-c:v",
+            "libvpx-vp9",
+            "-deadline",
+            "realtime",
+            "-cpu-used",
+            "8",
+        ])
+        .args(["-pix_fmt", "yuv420p"])
+        .arg(source.to_string_lossy().to_string())
+        .spawn()
+        .and_then(|mut child| child.wait())
+        .map(|status| status.success())
+        .unwrap_or(false);
+    assert!(made && source.exists(), "could not synthesise a webm");
+    let before = duration_of(&source);
+
+    capture::retime_to_real_duration(&source.to_string_lossy(), 2.0).expect("retime");
+
+    let format = std::process::Command::new("ffprobe")
+        .args(["-v", "error", "-show_entries", "format=format_name"])
+        .args(["-of", "default=noprint_wrappers=1:nokey=1"])
+        .arg(&source)
+        .output()
+        .expect("ffprobe");
+    assert_eq!(
+        String::from_utf8_lossy(&format.stdout).trim(),
+        "matroska,webm"
+    );
+
+    let after = duration_of(&source);
+    assert!(
+        (after - before * 2.0).abs() < 0.5,
+        "expected roughly {}s, got {after}s",
+        before * 2.0
+    );
+    assert!(!dir.join("take.retimed.webm").exists());
+}

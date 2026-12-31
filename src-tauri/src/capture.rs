@@ -373,7 +373,7 @@ pub fn retime_scale(frames: u64, nominal_fps: u32, real_secs: f64) -> Option<f64
 /// re-encode, no quality loss.
 pub fn retime_to_real_duration(path: &str, scale: f64) -> Result<(), String> {
     let source = std::path::Path::new(path);
-    let retimed = source.with_extension("retimed.mp4");
+    let retimed = retimed_path(source);
 
     let mut command = FfmpegCommand::new();
     command
@@ -396,12 +396,42 @@ pub fn retime_to_real_duration(path: &str, scale: f64) -> Result<(), String> {
     std::fs::rename(&retimed, source).map_err(|e| e.to_string())
 }
 
-/// WebM cannot carry H.264.
-fn codec_for_format(format: &str) -> &'static str {
-    match format {
-        "webm" => "libvpx-vp9",
-        _ => "libx264",
-    }
+/// Keeps the source extension because ffmpeg picks the container from it and
+/// the result is renamed over the take.
+fn retimed_path(source: &std::path::Path) -> std::path::PathBuf {
+    let extension = source
+        .extension()
+        .map(|e| e.to_string_lossy().to_string())
+        .unwrap_or_else(|| "mp4".to_string());
+    source.with_extension(format!("retimed.{extension}"))
+}
+
+/// WebM cannot carry H.264. libvpx-vp9 ignores x264's `-preset` and encodes far
+/// below real time unless told to use its realtime deadline. A keyframe every
+/// two seconds keeps stream-copy trims close to the requested cut.
+fn video_codec_args(format: &str, fps: u32) -> Vec<String> {
+    let codec: &[&str] = match format {
+        "webm" => &[
+            "-c:v",
+            "libvpx-vp9",
+            "-deadline",
+            "realtime",
+            "-cpu-used",
+            "8",
+            "-row-mt",
+            "1",
+            "-b:v",
+            "0",
+            "-crf",
+            "33",
+        ],
+        _ => &["-c:v", "libx264", "-preset", "veryfast", "-crf", "23"],
+    };
+
+    let mut args: Vec<String> = codec.iter().map(|a| a.to_string()).collect();
+    args.push("-g".to_string());
+    args.push((fps.max(1) * 2).to_string());
+    args
 }
 
 fn audio_wav_path(output_path: &str, source: Source) -> std::path::PathBuf {
@@ -606,13 +636,9 @@ pub fn start_recording(
                 &fps.to_string(),
                 "-i",
                 "pipe:0",
-                "-c:v",
-                codec_for_format(&settings.format),
-                "-preset",
-                "veryfast",
-                "-pix_fmt",
-                "yuv420p",
             ])
+            .args(video_codec_args(&settings.format, fps))
+            .args(["-pix_fmt", "yuv420p"])
             .arg(&output_path)
             .spawn()
         {
@@ -1010,11 +1036,62 @@ mod tests {
         assert_eq!(retime_scale(100, 30, f64::NAN), None);
     }
 
+    fn arg_after<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+        args.iter()
+            .position(|a| a == flag)
+            .and_then(|i| args.get(i + 1))
+            .map(String::as_str)
+    }
+
     #[test]
     fn codecs_match_their_container() {
-        assert_eq!(codec_for_format("webm"), "libvpx-vp9");
-        assert_eq!(codec_for_format("mp4"), "libx264");
-        assert_eq!(codec_for_format("mkv"), "libx264");
-        assert_eq!(codec_for_format("anything-else"), "libx264");
+        let codec = |format| video_codec_args(format, 30);
+        assert_eq!(arg_after(&codec("webm"), "-c:v"), Some("libvpx-vp9"));
+        assert_eq!(arg_after(&codec("mp4"), "-c:v"), Some("libx264"));
+        assert_eq!(arg_after(&codec("mkv"), "-c:v"), Some("libx264"));
+        assert_eq!(arg_after(&codec("anything-else"), "-c:v"), Some("libx264"));
+    }
+
+    #[test]
+    fn vp9_encodes_at_realtime_speed() {
+        let args = video_codec_args("webm", 30);
+        assert_eq!(arg_after(&args, "-deadline"), Some("realtime"));
+        assert_eq!(arg_after(&args, "-cpu-used"), Some("8"));
+        assert_eq!(arg_after(&args, "-row-mt"), Some("1"));
+        assert_eq!(arg_after(&args, "-b:v"), Some("0"));
+        assert_eq!(arg_after(&args, "-crf"), Some("33"));
+        assert!(!args.iter().any(|a| a == "-preset"));
+    }
+
+    #[test]
+    fn x264_uses_a_fast_preset() {
+        let args = video_codec_args("mp4", 30);
+        assert_eq!(arg_after(&args, "-preset"), Some("veryfast"));
+        assert_eq!(arg_after(&args, "-crf"), Some("23"));
+    }
+
+    #[test]
+    fn a_keyframe_lands_every_two_seconds() {
+        assert_eq!(arg_after(&video_codec_args("mp4", 30), "-g"), Some("60"));
+        assert_eq!(arg_after(&video_codec_args("webm", 60), "-g"), Some("120"));
+        assert_eq!(arg_after(&video_codec_args("mkv", 0), "-g"), Some("2"));
+    }
+
+    #[test]
+    fn retiming_keeps_the_container_extension() {
+        let path = |p: &str| retimed_path(std::path::Path::new(p));
+        assert_eq!(
+            path("take.webm"),
+            std::path::PathBuf::from("take.retimed.webm")
+        );
+        assert_eq!(
+            path("take.mkv"),
+            std::path::PathBuf::from("take.retimed.mkv")
+        );
+        assert_eq!(
+            path("take.mp4"),
+            std::path::PathBuf::from("take.retimed.mp4")
+        );
+        assert_eq!(path("take"), std::path::PathBuf::from("take.retimed.mp4"));
     }
 }
