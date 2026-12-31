@@ -10,43 +10,31 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  CARGO_TERM_COLOR: always
+  # Debug info is never read in CI; dropping it shrinks the build cache and speeds up linking.
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+
 jobs:
-  frontend:
-    name: Frontend
+  ubuntu:
+    name: Ubuntu (shared + Linux)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      rust: ${{ steps.changes.outputs.rust }}
     steps:
       - name: Check out Git repository
         uses: actions/checkout@v4
 
-      - name: Install Node.js
-        uses: actions/setup-node@v4
+      - name: Detect Rust changes
+        id: changes
+        uses: dorny/paths-filter@v3
         with:
-          node-version: 22
-          cache: yarn
-
-      - name: Install dependencies
-        run: |
-          git config --global url."https://github.com/".insteadOf ssh://git@github.com/
-          yarn install --frozen-lockfile
-
-      - name: Lint
-        run: yarn lint
-
-      - name: Check formatting
-        run: yarn format:check
-
-      - name: Build
-        run: yarn build
-
-      - name: Test
-        run: yarn test --watch=false
-
-  rust:
-    name: Rust
-    runs-on: ubuntu-latest
-    steps:
-      - name: Check out Git repository
-        uses: actions/checkout@v4
+          filters: |
+            rust:
+              - 'src-tauri/**'
+              - '.github/workflows/ci.yml'
 
       - name: Install Node.js
         uses: actions/setup-node@v4
@@ -63,23 +51,33 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: './src-tauri -> target'
+          save-if: ${{ github.ref == 'refs/heads/dev' }}
 
-      - name: Install Linux dependencies (Tauri)
+      - name: Install Linux dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libpipewire-0.3-dev clang libxcb-shape0-dev libxcb-xfixes0-dev libx11-dev libgbm-dev libasound2-dev
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libpipewire-0.3-dev clang libxcb-shape0-dev libxcb-xfixes0-dev libx11-dev libgbm-dev libasound2-dev ffmpeg pulseaudio pulseaudio-utils
 
       - name: Install dependencies
         run: |
           git config --global url."https://github.com/".insteadOf ssh://git@github.com/
           yarn install --frozen-lockfile
 
+      - name: Lint
+        run: yarn lint
+
+      - name: Check formatting
+        run: yarn format:check
+
       # generate_context! resolves frontendDist at compile time, so the bundle
       # has to exist before any cargo command touches the crate.
       - name: Build frontend
         run: yarn build
 
-      - name: Check formatting
+      - name: Test frontend
+        run: yarn test --watch=false
+
+      - name: Check Rust formatting
         run: cargo fmt --check
         working-directory: src-tauri
 
@@ -87,6 +85,68 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
         working-directory: src-tauri
 
-      - name: Test
+      - name: Test Rust
         run: cargo test
+        working-directory: src-tauri
+
+      # Without something playing, the idle null sink delivers its monitor in
+      # two-second bursts and the system sound test gets nothing.
+      - name: Start a virtual sound server
+        run: |
+          pulseaudio -D --exit-idle-time=-1
+          pactl unload-module module-suspend-on-idle
+          pactl load-module module-null-sink sink_name=virt
+          pactl set-default-sink virt
+          (pacat --latency-msec=20 -d virt /dev/zero &)
+          sleep 2
+
+      - name: Test with ffmpeg and system sound
+        run: cargo test --lib --test export_integration -- --ignored
+        working-directory: src-tauri
+
+  # Shared code is already covered on Ubuntu, so these runners only exist for
+  # cfg(windows) / cfg(macos) code; skipping the rest keeps runner minutes down.
+  platform:
+    name: ${{ matrix.name }}
+    needs: ubuntu
+    if: needs.ubuntu.outputs.rust == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: windows-latest
+            name: Windows
+          - os: macos-latest
+            name: macOS
+    steps:
+      - name: Check out Git repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+          save-if: ${{ github.ref == 'refs/heads/dev' }}
+
+      # generate_context! only needs frontendDist to exist; the real bundle is
+      # tested on Ubuntu, so Node is not worth installing here.
+      - name: Stub the frontend bundle
+        shell: bash
+        run: mkdir -p dist/screenr/browser && echo '<!doctype html>' > dist/screenr/browser/index.html
+
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+        working-directory: src-tauri
+
+      # Not filtered to platform tests: compiling is nearly all the cost, and the
+      # shared tests catch path and case-sensitivity differences.
+      - name: Test
+        run: cargo test --lib
         working-directory: src-tauri
