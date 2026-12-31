@@ -17,7 +17,7 @@
     "release": "release-it",
     "test": "ng test",
     "test:rust": "cd src-tauri && cargo test",
-    "test:all": "yarn test && yarn test:rust && yarn test:it",
+    "test:all": "yarn test --watch=false && yarn test:rust && yarn test:it",
     "test:it": "cd src-tauri && cargo test --test export_integration -- --ignored",
     "lint:fix": "eslint src --fix",
     "lint:rust": "cd src-tauri && cargo clippy --all-targets -- -D warnings",
