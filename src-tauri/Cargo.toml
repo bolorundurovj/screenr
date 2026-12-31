@@ -36,6 +36,9 @@ hound = "3.5"
 tauri-plugin-global-shortcut = "2"
 
 [target.'cfg(target_os = "windows")'.dependencies]
+# xcap's default DXGI recorder never releases its duplication, so after the
+# first take a monitor could not be opened again in the same session.
+xcap = { version = "0.9.8", features = ["wgc"] }
 windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
