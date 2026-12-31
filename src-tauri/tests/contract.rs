@@ -143,10 +143,17 @@ fn every_registered_command_is_reachable() {
     );
 }
 
+/// Calls often wrap their payload across lines, so match past newlines.
+fn emitted_events() -> BTreeSet<String> {
+    captures(
+        &backend(),
+        r#"(?s)emit(?:_to\(\s*[A-Za-z_:.]+\s*,|\()\s*"([a-z_]+)""#,
+    )
+}
+
 #[test]
 fn every_listened_event_is_emitted() {
-    // `emit(` often wraps its payload across lines, so match past newlines.
-    let emitted = captures(&backend(), r#"(?s)emit\(\s*"([a-z_]+)""#);
+    let emitted = emitted_events();
     let listened = captures(&frontend(), r#"listen(?:<[^>]*>)?\(\s*'([a-z_]+)'"#);
 
     let missing: Vec<_> = listened
@@ -162,7 +169,7 @@ fn every_listened_event_is_emitted() {
 
 #[test]
 fn every_emitted_event_has_a_listener() {
-    let emitted = captures(&backend(), r#"(?s)emit\(\s*"([a-z_]+)""#);
+    let emitted = emitted_events();
     let listened = captures(&frontend(), r#"listen(?:<[^>]*>)?\(\s*'([a-z_]+)'"#);
 
     let ignored: Vec<_> = emitted

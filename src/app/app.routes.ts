@@ -10,4 +10,5 @@ export const routes: Routes = [
     {path: 'review', loadComponent: () => import('./screens/review/review').then((m) => m.Review)},
     {path: 'library', loadComponent: () => import('./screens/library/library').then((m) => m.Library)},
     {path: 'overlay', loadComponent: () => import('./screens/overlay/overlay').then((m) => m.Overlay)},
+    {path: 'draw', loadComponent: () => import('./screens/draw/draw').then((m) => m.Draw)},
 ];

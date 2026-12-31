@@ -179,8 +179,9 @@
                 <header class="flex flex-col gap-1">
                     <h2 class="text-[18px] font-semibold tracking-tight">Live drawing</h2>
                     <p class="max-w-[48ch] text-[13px] leading-relaxed text-muted">
-                        Annotation is not wired to the capture pipeline yet, so strokes would not appear in the saved
-                        file.
+                        Draw on the recorded display while you record; strokes are saved in the take. Turn the pen on
+                        from the control bar or with Ctrl+Shift+D, and press Esc to stop. Window recordings cannot show
+                        strokes yet.
                     </p>
                 </header>
 
@@ -191,7 +192,6 @@
                     </span>
                     <app-toggle-switch
                         ariaLabel="Enable drawing tools"
-                        [disabled]="true"
                         [ngModel]="s.drawTools"
                         (ngModelChange)="update('drawTools', $event)"
                         name="drawTools"

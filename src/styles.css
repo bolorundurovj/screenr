@@ -213,7 +213,8 @@ body {
     user-select: none;
 }
 
-/* The overlay window is transparent so only its control bar is painted. */
-body:has(app-overlay) {
+/* The overlay and draw windows are transparent so only the bar and strokes are painted. */
+body:has(app-overlay),
+body:has(app-draw) {
     background-color: transparent;
 }

@@ -46,7 +46,100 @@
         >
             <app-icon name="pause" [size]="20" />
         </button>
-        }
+        } @if (draw().availability !== 'off') {
+        <span class="mx-1 h-[18px] w-px" [class]="bar().divider"></span>
+
+        <button
+            type="button"
+            data-testid="pen"
+            (click)="penClicked()"
+            [disabled]="!drawReady()"
+            [title]="penTitle()"
+            [attr.aria-label]="penTitle()"
+            [attr.aria-pressed]="draw().enabled && draw().tool === 'pen'"
+            class="grid size-9 place-items-center rounded-full transition-colors focus:outline-none focus-visible:ring-2 disabled:cursor-not-allowed disabled:opacity-40"
+            [class]="bar().hover + ' ' + bar().ring + (draw().enabled && draw().tool === 'pen' ? ' ' + bar().active : '')"
+        >
+            <app-icon name="pen" [size]="18" />
+        </button>
+
+        @if (draw().enabled) {
+        <button
+            type="button"
+            data-testid="highlighter"
+            (click)="selectTool('highlighter')"
+            title="Highlighter"
+            aria-label="Highlighter"
+            [attr.aria-pressed]="draw().tool === 'highlighter'"
+            class="grid size-9 place-items-center rounded-full transition-colors focus:outline-none focus-visible:ring-2"
+            [class]="bar().hover + ' ' + bar().ring + (draw().tool === 'highlighter' ? ' ' + bar().active : '')"
+        >
+            <app-icon name="highlighter" [size]="18" />
+        </button>
+
+        <button
+            type="button"
+            data-testid="fade"
+            (click)="toggleFade()"
+            [title]="draw().fade ? 'Keep strokes' : 'Fade strokes after a few seconds'"
+            aria-label="Fade strokes"
+            [attr.aria-pressed]="draw().fade"
+            class="grid size-9 place-items-center rounded-full transition-colors focus:outline-none focus-visible:ring-2"
+            [class]="bar().hover + ' ' + bar().ring + (draw().fade ? ' ' + bar().active : '')"
+        >
+            <svg
+                viewBox="0 0 24 24"
+                width="18"
+                height="18"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                aria-hidden="true"
+            >
+                <path d="M4 16c3-6 5-6 8 0" />
+                <path d="M13 12c1.5-2 3-2 4.5 0" opacity="0.6" />
+                <path d="M19 11c.7-.8 1.3-.8 2 0" opacity="0.3" />
+            </svg>
+        </button>
+
+        <button
+            type="button"
+            data-testid="undo"
+            (click)="sendAction('undo')"
+            title="Undo stroke"
+            aria-label="Undo stroke"
+            class="grid size-9 place-items-center rounded-full transition-colors focus:outline-none focus-visible:ring-2"
+            [class]="bar().hover + ' ' + bar().ring"
+        >
+            <svg
+                viewBox="0 0 24 24"
+                width="18"
+                height="18"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+            >
+                <path d="M9 14 4 9l5-5" />
+                <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />
+            </svg>
+        </button>
+
+        <button
+            type="button"
+            data-testid="clear"
+            (click)="sendAction('clear')"
+            title="Clear drawing"
+            aria-label="Clear drawing"
+            class="grid size-9 place-items-center rounded-full transition-colors focus:outline-none focus-visible:ring-2"
+            [class]="bar().hover + ' ' + bar().ring"
+        >
+            <app-icon name="clear" [size]="18" />
+        </button>
+        } }
 
         <button
             type="button"

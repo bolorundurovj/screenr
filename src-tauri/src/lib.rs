@@ -153,6 +153,9 @@ pub fn parse_shortcut(accelerator: &str) -> Result<Shortcut, String> {
             "{accelerator} needs Ctrl, Alt or Cmd so it does not block normal typing"
         ));
     }
+    if shortcut == overlay::draw_shortcut() {
+        return Err(format!("{accelerator} is reserved for the drawing pen"));
+    }
     Ok(shortcut)
 }
 
@@ -255,6 +258,9 @@ pub fn run() {
             settings::save_settings,
             overlay::open_overlay,
             overlay::close_overlay,
+            overlay::get_draw_state,
+            overlay::set_draw_state,
+            overlay::draw_action,
             library::get_takes,
             library::delete_take,
             library::reveal_take,
@@ -342,5 +348,12 @@ mod tests {
         for accelerator in ["Ctrl+Shift+Nope", "Ctrl+R+Shift", "Ctrl++R", "Ctrl+Shift"] {
             assert!(parse_shortcut(accelerator).is_err(), "{accelerator:?}");
         }
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn the_drawing_shortcut_is_reserved() {
+        assert!(parse_shortcut("Ctrl+Shift+D").is_err());
+        assert!(parse_shortcut("shift+ctrl+d").is_err());
     }
 }

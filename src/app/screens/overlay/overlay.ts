@@ -1,8 +1,10 @@
-import {Component, computed, inject} from '@angular/core';
+import {Component, computed, inject, signal} from '@angular/core';
 import {RecordingService} from '../../core/recording.service';
 import {SettingsService} from '../../core/settings.service';
+import {TauriService} from '../../core/tauri.service';
 import {ThemeService} from '../../core/theme.service';
 import {Icon} from '../../shared/icon/icon';
+import {DrawAction, DrawState, DrawTool, IDLE_DRAW_STATE} from '../draw/strokes';
 
 interface BarStyle {
     surface: string;
@@ -44,6 +46,7 @@ export class Overlay {
     readonly recording = inject(RecordingService);
     private settings = inject(SettingsService);
     private theme = inject(ThemeService);
+    private tauri = inject(TauriService);
 
     readonly elapsed = computed(() => formatElapsed(this.recording.state().elapsedSecs));
 
@@ -51,6 +54,60 @@ export class Overlay {
         () => (this.settings.settings()?.overlayFollowsTheme ?? false) && !this.theme.isDark(),
     );
     readonly bar = computed(() => (this.light() ? LIGHT_BAR : DARK_BAR));
+
+    readonly draw = signal<DrawState>(IDLE_DRAW_STATE);
+    readonly drawReady = computed(() => this.draw().availability === 'ready');
+    readonly penTitle = computed(() => {
+        const draw = this.draw();
+        switch (draw.availability) {
+            case 'ready':
+                return draw.enabled ? 'Stop drawing (Esc)' : 'Draw on screen (Ctrl+Shift+D)';
+            case 'windowTake':
+                return 'Drawing is not recorded in window captures yet';
+            default:
+                return 'Drawing is unavailable for this take';
+        }
+    });
+
+    constructor() {
+        this.tauri.listen<DrawState>('draw_state', ({payload}) => this.draw.set(payload));
+        this.tauri
+            .invoke<DrawState>('get_draw_state')
+            .then((state) => this.draw.set(state))
+            .catch(() => undefined);
+    }
+
+    penClicked(): Promise<void> {
+        const draw = this.draw();
+        return draw.enabled && draw.tool !== 'pen' ? this.selectTool('pen') : this.togglePen();
+    }
+
+    togglePen(): Promise<void> {
+        if (!this.drawReady()) {
+            return Promise.resolve();
+        }
+        return this.setDraw({enabled: !this.draw().enabled});
+    }
+
+    selectTool(tool: DrawTool): Promise<void> {
+        return this.setDraw({tool, enabled: true});
+    }
+
+    toggleFade(): Promise<void> {
+        return this.setDraw({fade: !this.draw().fade});
+    }
+
+    async sendAction(action: DrawAction): Promise<void> {
+        await this.tauri.invoke('draw_action', {action}).catch(() => undefined);
+    }
+
+    private async setDraw(patch: Partial<Pick<DrawState, 'enabled' | 'tool' | 'fade'>>): Promise<void> {
+        try {
+            this.draw.set(await this.tauri.invoke<DrawState>('set_draw_state', patch));
+        } catch {
+            // The draw_state event still brings the bar up to date.
+        }
+    }
 }
 
 /** HH:MM:SS, matching the design's monospace timer. */

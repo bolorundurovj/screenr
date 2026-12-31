@@ -1,0 +1,9 @@
+<canvas
+    #canvas
+    class="block h-screen w-screen touch-none"
+    [class.cursor-crosshair]="state().enabled"
+    (pointerdown)="onPointerDown($event)"
+    (pointermove)="onPointerMove($event)"
+    (pointerup)="onPointerUp()"
+    (pointercancel)="onPointerUp()"
+></canvas>
