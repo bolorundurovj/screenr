@@ -97,7 +97,7 @@ describe('RecordingService', () => {
         it('opens the control bar', async () => {
             const {service, invoke} = createService();
             await service.start([PRIMARY]);
-            expect(invoke).toHaveBeenCalledWith('open_overlay');
+            expect(invoke).toHaveBeenCalledWith('open_overlay', {sourceIds: ['monitor:1']});
         });
 
         it('ignores an empty selection', async () => {

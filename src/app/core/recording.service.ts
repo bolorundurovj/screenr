@@ -97,10 +97,10 @@ export class RecordingService {
         try {
             // The backend derives the destination from the configured save folder
             // and format, so the frontend never invents a path.
-            await this.tauri.invoke<string>('start_recording', {
-                sourceIds: sources.map((source) => source.id),
-            });
-            await this.tauri.invoke('open_overlay');
+            const sourceIds = sources.map((source) => source.id);
+            await this.tauri.invoke<string>('start_recording', {sourceIds});
+            // Named so the bar can avoid the displays being recorded.
+            await this.tauri.invoke('open_overlay', {sourceIds});
         } catch (e) {
             this.reset();
             this.toast.show(describeError(e, 'Could not start recording'), 'error');

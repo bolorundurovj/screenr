@@ -3,6 +3,7 @@ pub mod capture;
 pub mod export;
 pub mod library;
 pub mod overlay;
+pub mod platform;
 pub mod settings;
 
 use serde::Serialize;

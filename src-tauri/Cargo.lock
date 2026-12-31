@@ -4278,6 +4278,7 @@ dependencies = [
  "ffmpeg-sidecar",
  "hound",
  "image",
+ "objc2",
  "rayon",
  "regex",
  "serde",
@@ -4287,6 +4288,7 @@ dependencies = [
  "tauri-plugin-dialog",
  "tauri-plugin-global-shortcut",
  "tauri-plugin-opener",
+ "windows 0.61.3",
  "xcap",
 ]
 

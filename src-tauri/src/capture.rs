@@ -586,6 +586,9 @@ pub fn start_recording(
         return Err("Already recording".to_string());
     }
 
+    // The frontend opens the control bar right after this returns.
+    crate::overlay::remember_sources(&source_ids);
+
     let is_recording = state.is_recording.clone();
     let is_paused = state.is_paused.clone();
     is_paused.store(false, Ordering::SeqCst);
