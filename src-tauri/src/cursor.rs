@@ -261,9 +261,9 @@ fn render_cursor(cursor: windows::Win32::UI::WindowsAndMessaging::HCURSOR) -> Op
                 alpha = alpha.max(a);
                 rgb[c] = black as u8;
             }
-            if alpha > 0 {
-                for value in &mut rgb {
-                    *value = ((*value as u32 * 255) / alpha).min(255) as u8;
+            for value in &mut rgb {
+                if let Some(unpremultiplied) = (*value as u32 * 255).checked_div(alpha) {
+                    *value = unpremultiplied.min(255) as u8;
                 }
             }
             *pixel = image::Rgba([rgb[0], rgb[1], rgb[2], alpha as u8]);
